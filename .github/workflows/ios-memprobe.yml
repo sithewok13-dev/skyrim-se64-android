@@ -1,0 +1,45 @@
+# Builds the small iOS memory probe (no game code, no game data) as unsigned
+# IPAs for sideloading with Feather. Two copies: "standard", and "lowpage",
+# linked with a small __PAGEZERO so the lowest Skyrim range (0x400000) can be
+# tested; iOS may refuse to start that one, which is itself an answer.
+name: iOS memory probe
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/**']
+    paths: ['ios/memprobe/**', '.github/workflows/ios-memprobe.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build IPAs
+        run: |
+          set -eux
+          cd ios/memprobe
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          for v in standard lowpage; do
+            extra=""
+            [ "$v" = lowpage ] && extra="-Wl,-pagezero_size,0x4000"
+            app=out/$v/Payload/SkyrimProbe.app
+            mkdir -p "$app"
+            xcrun --sdk iphoneos clang -target arm64-apple-ios15.0 -isysroot "$SDK" \
+              -O1 -Wall -fobjc-arc -DPROBE_VARIANT="\"$v\"" \
+              main.m probe.c -framework UIKit -framework Foundation $extra \
+              -o "$app/SkyrimProbe"
+            cp Info.plist "$app/Info.plist"
+            if [ "$v" = lowpage ]; then
+              /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier io.github.sithewok13.skyrimprobe.lowpage" "$app/Info.plist"
+              /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Probe Low" "$app/Info.plist"
+            fi
+            codesign -f -s - --entitlements entitlements.plist "$app"
+            otool -l "$app/SkyrimProbe" | grep -A5 __PAGEZERO | grep vmsize
+            (cd out/$v && zip -qry ../../SkyrimProbe-$v.ipa Payload)
+          done
+          ls -l *.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SkyrimProbe-ipas
+          path: ios/memprobe/SkyrimProbe-*.ipa
