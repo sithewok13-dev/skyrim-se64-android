@@ -1,4 +1,4 @@
-/* Generated from engine/memlayout64.h by hand-run script: the guest ranges the
+/* Generated from engine/memlayout64.h by a hand-run script: the guest ranges the
  * converted Skyrim code expects at fixed addresses (identity mapped). */
 typedef struct { unsigned long long base, size; const char *cls, *name; } ProbeRange;
 static const ProbeRange probe_legacy[] = {

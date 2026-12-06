@@ -16,6 +16,7 @@
 #include <sys/sysctl.h>
 #include <unistd.h>
 #include "layout_table.h"
+#include "ios_layout.h"
 
 #ifndef PROBE_VARIANT
 #define PROBE_VARIANT "standard"
@@ -188,16 +189,17 @@ const char *Probe_Run(void) {
     char osv[64] = "?"; size_t ol = sizeof osv; sysctlbyname("kern.osproductversion", osv, &ol, NULL, 0);
     size_t (*avail)(void) = (size_t (*)(void))dlsym(RTLD_DEFAULT, "os_proc_available_memory");
 
-    say("SE64 iOS memory probe (%s build)\n", PROBE_VARIANT);
+    say("SE64 iOS memory probe v2 (%s build)\n", PROBE_VARIANT);
     say("device %s, iOS %s, RAM %s, page %llu KB\n", model, osv, gbStr(ram), pageSize >> 10);
     say("app may use about %s before iOS closes it\n", avail ? gbStr(avail()) : "?");
     say("system libraries 0x%llx-0x%llx (%s)\n", cacheLo, cacheHi, gbStr(clen));
     say("this app's code starts at 0x%llx\n", imageLo);
     entitlements();
-    int bad = testTable("fast", probe_fast, N(probe_fast));
-    bad += testTable("legacy", probe_legacy, N(probe_legacy));
+    int iosBad = testTable("iPhone (draft 1)", probe_ios, N(probe_ios));
+    testTable("fast", probe_fast, N(probe_fast));
+    testTable("legacy", probe_legacy, N(probe_legacy));
     ceiling();
     mapSummary();
-    say("\nRESULT: %s\n", bad ? "some ranges are blocked (see FAIL lines)" : "every range is free");
+    say("\nRESULT: iPhone layout %s\n", iosBad ? "has blocked ranges (see its FAIL lines)" : "fits: every range free, all held at once");
     return out;
 }
