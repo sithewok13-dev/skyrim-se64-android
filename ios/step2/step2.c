@@ -53,6 +53,7 @@ size_t se_body_bundle_count64(void);
  * the meaning the bodies give a missing hook. */
 int se_execution_guest_call_dispatch64(SeCpu *c, SeBodyEntry64 e) { return e(c); }
 int se_execution_safepoint_dispatch64(SeCpu *c) { (void)c; return 0; }
+int se_execution_pause_dispatch64(SeCpu *c) { (void)c; return 0; }
 int se_region_sites_mode64 = 1;
 int se_region_epoch_verify64 = 0;
 
