@@ -1,0 +1,1 @@
+-std=gnu11 -O1 -ffp-contract=off -fno-fast-math -fno-strict-aliasing -pthread -DSE64_TAIL_TRAMPOLINE=1 -DSE64_REGION_INDEX=1 -DSE64_REGION_LOOKUP64=1 -DSE64_REGION_EPOCH64=1 -fno-inline-functions -w
