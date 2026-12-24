@@ -10,6 +10,7 @@
 #ifndef SE64_EXECUTION_H
 #define SE64_EXECUTION_H
 #include <errno.h>
+#include "ios_select64.h" /* Added (iOS): Linux-only calls, one name each */
 #include "lane_stats64.h"
 #include "livectl_switch64.h"
 #include <limits.h>
@@ -274,7 +275,7 @@ static void se_turn_row_cache_init(void){se_turn_row_cache_ready=pthread_atfork(
 static inline SeTurnProfileRow*se_turn_row(void){
  if(se_turn_cached_row)return se_turn_cached_row;
  pthread_once(&se_turn_row_once,se_turn_row_cache_init);
- long tid=(long)syscall(SYS_gettid);
+ long tid=(long)SE64_OS_GETTID();
  for(unsigned i=0;i<64;++i){SeTurnProfileRow*r=&se_turn_rows[i];
   if(r->tid==tid||!r->tid){r->tid=tid;if(se_turn_row_cache_ready)se_turn_cached_row=r;return r;}}
  return NULL;
@@ -370,7 +371,7 @@ static void*se_prof_thread(void*arg){(void)arg;uint64_t last=se_turn_now_ns();
  return NULL;}
 static inline void se_prof_note_holder(void){
  static int started;if(!started){const char*v=getenv("SE64_TURN_PROFILE");if(!v||v[0]!='2')return;started=1;struct sigaction sa;memset(&sa,0,sizeof sa);sa.sa_sigaction=se_prof_signal;sa.sa_flags=SA_SIGINFO|SA_RESTART;sigaction(SIGPROF,&sa,NULL);pthread_t th;pthread_create(&th,NULL,se_prof_thread,NULL);}
- if(!se_prof_mine){long tid=(long)syscall(SYS_gettid);for(unsigned i=0;i<SE_PROF_SLOTS;++i){SeProfSlot*s=&se_prof_slots[i];
+ if(!se_prof_mine){long tid=(long)SE64_OS_GETTID();for(unsigned i=0;i<SE_PROF_SLOTS;++i){SeProfSlot*s=&se_prof_slots[i];
   long expected=0;if(__atomic_compare_exchange_n(&s->tid,&expected,tid,1,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){se_prof_mine=s;break;}}}
  se_prof_held=1;}
 #else
@@ -1081,7 +1082,7 @@ static inline int se_execution_sleep_cv(SeCpu*c,SeExecutionTurn*turn,SeWin*w,uin
  if(se_execution_leave(turn)){
   pthread_mutex_lock(&w->gate);cs->depth=1;se_win_cs_fields(c,cs);--cs->inflight;pthread_mutex_unlock(&w->gate);c->error=SE_TARGET;return 0;
  }
- int rc=ms==UINT32_MAX?pthread_cond_wait(&cv->condition,&cs->mutex):pthread_cond_timedwait(&cv->condition,&cs->mutex,&end);
+ int rc=ms==UINT32_MAX?pthread_cond_wait(&cv->condition,&cs->mutex):SE64_OS_COND_TIMEDWAIT_MONOTONIC(&cv->condition,&cs->mutex,&end);
  /* A failed turn reacquire is terminal. Keep the pin: the native CS is
   * reacquired but guest ownership cannot be published without the turn. */
  if(se_execution_native_wake_enter64(turn)){c->error=SE_TARGET;return 0;}

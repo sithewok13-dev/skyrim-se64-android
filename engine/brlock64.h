@@ -54,6 +54,10 @@
 #include <unistd.h>
 #include <sched.h>
 #include <errno.h>
+#if defined(__APPLE__) && !defined(SE64_BRLOCK_NO_ASYM_BUILD)
+/* Added (iOS): no membarrier; the symmetric (fenced reader) path is used */
+#define SE64_BRLOCK_NO_ASYM_BUILD 1
+#endif
 #if defined(__linux__) && !defined(SE64_BRLOCK_NO_ASYM_BUILD)
 #include <sys/syscall.h>
 #ifndef __NR_membarrier
@@ -101,7 +105,11 @@ static pthread_key_t se64_brlock_key64;
 static pthread_once_t se64_brlock_key_once64 = PTHREAD_ONCE_INIT;
 
 static inline uintptr_t se64_brlock_self64(void) {
-#if defined(__aarch64__)
+#if defined(__APPLE__)
+    /* Added (iOS): TPIDR_EL0 is not the thread pointer on Apple (TPIDRRO_EL0 is);
+     * pthread_self() reads it */
+    return (uintptr_t)pthread_self();
+#elif defined(__aarch64__)
     return (uintptr_t)__builtin_thread_pointer();
 #elif defined(__x86_64__)
     uintptr_t t;

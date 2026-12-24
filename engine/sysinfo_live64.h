@@ -12,6 +12,7 @@
 #ifndef SE64_SYSINFO_LIVE64_H
 #define SE64_SYSINFO_LIVE64_H
 #include "crt.h"
+#include "ios_select64.h" /* Added (iOS): Linux-only calls, one name each */
 #include "time_scale64.h"
 #include <pthread.h>
 #include <time.h>
@@ -34,7 +35,7 @@ static inline int se_sysinfo_tick64_provider(void*context,uint64_t*out){
     if(!s||!out)return 0;
     if(pthread_mutex_lock(&s->gate))return 0;
     /* The timestamp and lazy anchor must have the same mutex order. */
-    if(clock_gettime(CLOCK_BOOTTIME,&now)){pthread_mutex_unlock(&s->gate);return 0;}
+    if(clock_gettime(SE64_OS_CLOCK_BOOTTIME,&now)){pthread_mutex_unlock(&s->gate);return 0;}
     if(!s->ready){s->start=now;s->ready=1;}
     struct timespec start=s->start;const SeTimeScale64*scale=s->scale;uint64_t base=s->anchor_ms;
     pthread_mutex_unlock(&s->gate);

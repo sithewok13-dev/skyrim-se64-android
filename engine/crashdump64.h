@@ -21,6 +21,7 @@
 #define _GNU_SOURCE
 #endif
 #include <signal.h>
+#include "ios_select64.h" /* Added (iOS): Linux-only calls, one name each */
 #include <ucontext.h>
 #include <fcntl.h>
 #include <link.h>
@@ -253,7 +254,7 @@ static void se_cd_handler64(int sig, siginfo_t *info, void *ctx) {
         uint64_t fault = info ? (uint64_t)(uintptr_t)info->si_addr : 0;
         char name[17] = {0}; prctl(PR_GET_NAME, name, 0, 0, 0);
         se_cd_s64("SE64CRASH begin sig="); se_cd_u64((uint64_t)sig); se_cd_s64(" code="); se_cd_u64((uint64_t)(info ? (uint32_t)info->si_code : 0));
-        se_cd_kv64("fault", fault); se_cd_s64(" tid="); se_cd_u64((uint64_t)syscall(SYS_gettid)); se_cd_s64(" thread="); se_cd_s64(name); se_cd_nl64();
+        se_cd_kv64("fault", fault); se_cd_s64(" tid="); se_cd_u64((uint64_t)SE64_OS_GETTID()); se_cd_s64(" thread="); se_cd_s64(name); se_cd_nl64();
         se_cd_s64("SE64CRASH pc="); se_cd_x64(pc); se_cd_s64(" "); se_cd_where64(pc);
         se_cd_s64(" lr="); se_cd_x64(lr); se_cd_s64(" "); se_cd_where64(lr); se_cd_kv64("sp", sp); se_cd_nl64();
 #if defined(__x86_64__)
@@ -315,7 +316,12 @@ static void se_cd_handler64(int sig, siginfo_t *info, void *ctx) {
     if (old.sa_handler != SIG_DFL && old.sa_handler != SIG_IGN) { old.sa_handler(sig); return; }
     /* SIG_DFL: a synchronous fault re-executes and kills with the same signal; anything sent by a
      * thread/process (abort, kill, tgkill) is re-sent so the default action happens on return */
+#if defined(__APPLE__)
+    /* Added (iOS): no tgkill; re-send the signal to this same thread */
+    if (!info || info->si_code <= 0 || sig == SIGABRT) pthread_kill(pthread_self(), sig);
+#else
     if (!info || info->si_code <= 0 || sig == SIGABRT) syscall(SYS_tgkill, getpid(), (pid_t)syscall(SYS_gettid), sig);
+#endif
 }
 
 /* give the calling thread an alternate signal stack if it has none (bionic threads already have one) */

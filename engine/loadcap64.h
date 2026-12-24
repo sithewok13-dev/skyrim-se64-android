@@ -19,6 +19,7 @@
 #ifndef SE64_LOADCAP64_H
 #define SE64_LOADCAP64_H
 #include <errno.h>
+#include "ios_select64.h" /* Added (iOS): Linux-only calls, one name each */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -70,7 +71,7 @@ static inline uint64_t se64_loadcap_present64(int loading, uint64_t prev_end) {
     uint64_t until = prev_end + 1000000000u / fps;
     if (until > now) {
         struct timespec w = {(time_t)(until / 1000000000u), (long)(until % 1000000000u)};
-        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &w, NULL) == EINTR) {}
+        while (SE64_OS_CLOCK_NANOSLEEP(CLOCK_MONOTONIC, TIMER_ABSTIME, &w, NULL) == EINTR) {}
         __atomic_fetch_add(&se64_loadcap_capped64, 1, __ATOMIC_RELAXED);
         __atomic_fetch_add(&se64_loadcap_slept_ns64, until - now, __ATOMIC_RELAXED);
         now = se64_loadcap_now64();

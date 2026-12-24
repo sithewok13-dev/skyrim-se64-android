@@ -21,6 +21,7 @@
 #ifndef SE64_TIME_SCALE64_H
 #define SE64_TIME_SCALE64_H
 #include <stdint.h>
+#include "ios_select64.h" /* Added (iOS): Linux-only calls, one name each */
 #include <stdio.h>
 #include <stdlib.h>
 #include <pthread.h>
@@ -93,7 +94,7 @@ static inline int se_scaled_tickcount64(void*context,uint64_t*out){
  if(!s||!out)return 0;
  struct timespec boot;
  if(se_time_scale_divisor64(s->scale)==1){ /* identity: exact native value, no anchor */
-  if(clock_gettime(CLOCK_BOOTTIME,&boot))return 0;
+  if(clock_gettime(SE64_OS_CLOCK_BOOTTIME,&boot))return 0;
   if(boot.tv_sec<0||boot.tv_nsec<0||boot.tv_nsec>=1000000000
    ||(uint64_t)boot.tv_sec>(UINT64_MAX-999999)/1000)return 0;
   *out=(uint64_t)boot.tv_sec*1000+(uint64_t)boot.tv_nsec/1000000;return 1;
@@ -101,7 +102,7 @@ static inline int se_scaled_tickcount64(void*context,uint64_t*out){
  if(pthread_mutex_lock(&s->gate))return 0;
  /* Sample the same suspend-aware clock under the lazy-anchor lock. A delayed
   * caller must not compare a stale pre-lock sample with a newer anchor. */
- if(clock_gettime(CLOCK_BOOTTIME,&boot)){pthread_mutex_unlock(&s->gate);return 0;}
+ if(clock_gettime(SE64_OS_CLOCK_BOOTTIME,&boot)){pthread_mutex_unlock(&s->gate);return 0;}
  if(!s->ready){
   if(boot.tv_sec<0||boot.tv_nsec<0||boot.tv_nsec>=1000000000
    ||(uint64_t)boot.tv_sec>(UINT64_MAX-999999)/1000){pthread_mutex_unlock(&s->gate);return 0;}

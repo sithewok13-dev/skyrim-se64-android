@@ -131,6 +131,10 @@ static int se_region_gates_cheap_state64 = 0;
  * Registration/try-lock failure -> stays off (logged; retried next poll). Switching off
  * at run time flips readers back to the SC protocol; writers keep membarrier forever (sticky). A failing
  * membarrier after a successful registration aborts (fail closed, never an unfenced writer). */
+#if defined(__APPLE__) && !defined(SE64_PTRASYM_DISABLE)
+/* Added (iOS): no membarrier; the symmetric (fenced reader) path is used */
+#define SE64_PTRASYM_DISABLE 1
+#endif
 #if defined(__linux__) && !defined(SE64_PTRASYM_DISABLE)
 #include <sys/syscall.h>
 #ifndef __NR_membarrier
@@ -154,7 +158,11 @@ static inline long se_region_gate_membarrier64(int cmd) {
 #endif
 }
 static inline uintptr_t se_region_gate_self64(void) {
-#if defined(__aarch64__)
+#if defined(__APPLE__)
+    /* Added (iOS): TPIDR_EL0 is not the thread pointer on Apple (TPIDRRO_EL0 is);
+     * pthread_self() reads it */
+    return (uintptr_t)pthread_self();
+#elif defined(__aarch64__)
     return (uintptr_t)__builtin_thread_pointer();
 #elif defined(__x86_64__)
     uintptr_t t; __asm__("mov %%fs:0,%0" : "=r"(t)); return t;

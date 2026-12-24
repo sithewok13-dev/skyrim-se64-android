@@ -16,6 +16,7 @@
 #ifndef SE64_UT_DIAG64_H
 #define SE64_UT_DIAG64_H
 #include "ultratf/ut_core64.h"
+#include "../ios_select64.h" /* Added (iOS): Linux-only calls, one name each */
 #include <sys/syscall.h>
 #include <sys/uio.h>
 
@@ -33,7 +34,7 @@ __attribute__((noinline, cold))
 static void se64_ut_record64(SeCpu *c, uint64_t target, int cls, unsigned reason, int main_thread) {
     SeUtFirst64 f;
     memset(&f, 0, sizeof f);
-    f.target = target; f.cls = cls; f.main = main_thread; f.tid = (uint32_t)gettid();
+    f.target = target; f.cls = cls; f.main = main_thread; f.tid = (uint32_t)SE64_OS_LIBC_GETTID();
     f.hr = c ? (uint32_t)c->r[0] : 0;
     f.nest = (int)se64_nt_callout_nest64; f.active = (int)se64_nt_active64; f.burst = se64_bridge_burst64;
     SeExecutionTurn *t = c ? (SeExecutionTurn *)c->execution_context : NULL;

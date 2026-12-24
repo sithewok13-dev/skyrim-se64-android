@@ -155,7 +155,7 @@ static int NAME(SeCpu*c,uint64_t target){
     # safely be released by a newly parallel main CPU. Wider mode rejoins the
     # production admission queue; its embedding's external run deadline still
     # owns cancellation. Historical/default timed admission stays unchanged.
-    raw='pthread_mutex_timedlock(&guest_execution.gate,&limit)'
+    raw='SE64_OS_MUTEX_TIMEDLOCK(&guest_execution.gate,&limit)'
     if raw not in source:
         raise ValueError('all-v2 requires the known native end-of-prefix gate claim')
     source=source.replace(raw,'(guest_execution.parallel_all_routes?se_execution_enter(&main_guest_turn):'+raw+')')

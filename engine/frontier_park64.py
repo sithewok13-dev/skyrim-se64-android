@@ -38,7 +38,7 @@ static void child_frontier_drain(SeCpu*c){
  while(nanosleep(&delay,&delay)&&errno==EINTR){}
  struct timespec limit;if(clock_gettime(CLOCK_REALTIME,&limit))_exit(92);
  limit.tv_sec+=10;
- if(pthread_mutex_timedlock(&guest_execution.gate,&limit))_exit(7);
+ if(SE64_OS_MUTEX_TIMEDLOCK(&guest_execution.gate,&limit))_exit(7);
  main_guest_turn.held=1;se_execution_refresh(c,&main_guest_turn);
  pthread_mutex_lock(&child_frontier_parks.gate);
  fprintf(stderr,"diagnostic_frontier_parking enabled=1 parked=%u original_concurrent_oracle=0 boot_proof=0\n",child_frontier_parks.count);

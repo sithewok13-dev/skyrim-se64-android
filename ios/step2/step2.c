@@ -282,6 +282,23 @@ static void setup_lifted_memory(void)
 #include <signal.h>
 
 typedef struct { uint64_t r[16]; uint8_t xmm[16][16]; uint64_t host_rsp; } NState;
+
+/* RSQRTSS/RSQRTPS/RCPSS/RCPPS give approximate results whose exact bits
+ * depend on the CPU. The converted code uses AMD Zen 4's tables on purpose
+ * (approx_zen4_table64.h), so on another CPU a case using them would differ
+ * from the PC for that reason alone. With the bodies built with
+ * -include approx_switch64.h -DSE64_APPROX_SWITCH and this file with
+ * -DSE64_APPROX_SWITCH (build_oracle.sh APPROX=1), a case that uses them is
+ * first run with this
+ * computer's own instructions and compared exactly with the PC code (that
+ * checks the conversion), then run again with the Zen 4 tables, and that
+ * result is what the phone is asked to match (the phone always uses the
+ * tables). Such cases are marked reserved = 1 in the cases file. Without the
+ * define the oracle works as before. */
+#ifdef SE64_APPROX_SWITCH
+int se_approx_host;
+unsigned long se_approx_uses;
+#endif
 void step1_native_call(NState *s, uint64_t fn);
 
 /* The PC side, in a forked child: the image is mapped at its real address,
@@ -354,6 +371,7 @@ int main(int argc, char **argv)
     FILE *tf = fopen(argv[2], "r"), *out = fopen(argv[5], "wb");
     if (!tf || !out) { fprintf(stderr, "can't open the targets or the output\n"); return 1; }
     unsigned fns = 0, kept = 0, pc_fail = 0, differ = 0, fns_kept = 0, too_long = 0, stopped = 0;
+    unsigned approx = 0, approx_other = 0, approx_lost = 0;
     char line[64];
     for (uint32_t fi = 0; fgets(line, sizeof line, tf); fi++) {
         if (fi % nparts != part) continue;
@@ -365,7 +383,14 @@ int main(int argc, char **argv)
             uint32_t input = fi * STEP2_INPUTS + k;
             StepOut pc, lifted;
             if (run_native(address, input, &pc)) { pc_fail++; continue; }
+#ifdef SE64_APPROX_SWITCH
+            se_approx_host = 1;
+            se_approx_uses = 0;
+#endif
             int rc = run_lifted(address, input, &lifted);
+#ifdef SE64_APPROX_SWITCH
+            se_approx_host = 0;
+#endif
             if (rc == SE_STEPS) { too_long++; continue; }  /* a long loop: too slow for a quick test */
             char why[128];
             if (rc != SE_OK) {
@@ -379,6 +404,27 @@ int main(int argc, char **argv)
                 continue;
             }
             StepCase sc = { address, input, 0, out_hash(&pc) };
+#ifdef SE64_APPROX_SWITCH
+            if (se_approx_uses) {
+                /* The conversion matched with this CPU's own instructions; the
+                 * phone will use the Zen 4 tables, so expect what they give.
+                 * The same path is expected: if the tables' bits change the
+                 * outcome (a stop, a long loop), the case is left out. */
+                StepOut zen4;
+                if (run_lifted(address, input, &zen4) != SE_OK) {
+                    approx_lost++;
+                    printf("approx-dropped %llx input %u\n", (unsigned long long)address, input);
+                    continue;
+                }
+                sc.reserved = 1;
+                sc.outhash = out_hash(&zen4);
+                approx++;
+                if (sc.outhash != out_hash(&pc)) {
+                    approx_other++;
+                    printf("approx %llx input %u: Zen 4 tables give other bits than this CPU\n", (unsigned long long)address, input);
+                }
+            }
+#endif
             fwrite(&sc, sizeof sc, 1, out);
             kept++; kept_here++;
         }
@@ -386,8 +432,15 @@ int main(int argc, char **argv)
         fflush(stdout);
     }
     fclose(out);
-    fprintf(stderr, "oracle part %u: %u functions, %u cases kept (%u functions), %u inputs the PC code itself can't run, %u too long, %u stop in the converted code, %u differ\n",
+    fprintf(stderr, "oracle part %u: %u functions, %u cases kept (%u functions), %u inputs the PC code itself can't run, %u too long, %u stop in the converted code, %u differ",
             part, fns, kept, fns_kept, pc_fail, too_long, stopped, differ);
+#ifdef SE64_APPROX_SWITCH
+    fprintf(stderr, ", %u kept use rsqrt/rcp (%u with other bits than this CPU), %u rsqrt/rcp left out",
+            approx, approx_other, approx_lost);
+#else
+    (void)approx; (void)approx_other; (void)approx_lost;
+#endif
+    fprintf(stderr, "\n");
     return 0;
 }
 
@@ -435,7 +488,11 @@ const char *Step2_Run(const char *exe_path, const char *cases_path)
     for (uint32_t i = 0; i < n; i++) if (!i || cases[i].address != cases[i - 1].address) fns++;
     say("SkyrimSE.exe loaded: image %llu MB, .data %llu MB\n", (unsigned long long)(img_size >> 20), (unsigned long long)((data_hi - data_lo) >> 20));
     say("Converted program: %u functions in the app\n", (unsigned)se_body_bundle_count64());
-    say("Testing %u functions, %u test cases with the PC's results\n\n", fns, n);
+    unsigned zen4 = 0;
+    for (uint32_t i = 0; i < n; i++) if (cases[i].reserved == 1) zen4++;
+    say("Testing %u functions, %u test cases with the PC's results\n", fns, n);
+    if (zen4) say("(%u of them use rsqrt/rcp: checked against the converted code's own results with the Zen 4 tables, after the conversion matched the PC on the test computer's own CPU)\n", zen4);
+    say("\n");
     Step2_Total = n;
     unsigned ok = 0, bad = 0;
     struct timespec t0, t1;
@@ -448,8 +505,9 @@ const char *Step2_Run(const char *exe_path, const char *cases_path)
         else {
             bad++;
             if (bad <= 20) {
-                if (rc != SE_OK) say("MISMATCH %llx input %u: stopped with code %d\n", (unsigned long long)k->address, k->input, rc);
-                else say("MISMATCH %llx input %u: different results\n", (unsigned long long)k->address, k->input);
+                const char *ap = k->reserved == 1 ? " (an rsqrt/rcp case: expected the Zen 4 tables' results)" : "";
+                if (rc != SE_OK) say("MISMATCH %llx input %u: stopped with code %d%s\n", (unsigned long long)k->address, k->input, rc, ap);
+                else say("MISMATCH %llx input %u: different results%s\n", (unsigned long long)k->address, k->input, ap);
             }
         }
         Step2_Done = i + 1;

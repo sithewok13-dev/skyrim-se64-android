@@ -55,9 +55,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if !defined(__APPLE__)
 #include <sys/syscall.h>
+#endif
 #include <time.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+/* iOS: no futex; ios_compat64.h waits on the word with os_sync / ulock. */
+#include "ios_compat64.h"
+#else
 #include <linux/futex.h>
 
 #ifndef FUTEX_WAIT_PRIVATE
@@ -65,6 +71,7 @@
 #endif
 #ifndef FUTEX_WAKE_PRIVATE
 #define FUTEX_WAKE_PRIVATE 129
+#endif
 #endif
 
 enum { SE64_SYNCFAST_SPIN_MAX_US = 500 };
@@ -153,20 +160,28 @@ static inline unsigned se64_syncfast_spin_us_get64(void) {
 
 /* Raw Linux futex wrappers: return 0 on wake/EAGAIN/EINTR, ETIMEDOUT on timeout, else errno. */
 static inline int se64_futex_wait_private64(uint32_t *uaddr, uint32_t expected, const struct timespec *rel_timeout) {
+#if defined(__APPLE__)
+    return se_compat_futex_wait(uaddr, expected, rel_timeout);
+#else
     long rc = syscall(SYS_futex, uaddr, FUTEX_WAIT_PRIVATE, expected, rel_timeout, NULL, 0);
     if (rc == 0) return 0;
     int err = errno;
     if (err == EAGAIN || err == EINTR) return 0;
     if (err == ETIMEDOUT) return ETIMEDOUT;
     return err ? err : EINVAL;
+#endif
 }
 
 static inline int se64_futex_wake_private64(uint32_t *uaddr, int count) {
     if (count <= 0) return 0;
+#if defined(__APPLE__)
+    return se_compat_futex_wake(uaddr, count);
+#else
     long rc = syscall(SYS_futex, uaddr, FUTEX_WAKE_PRIVATE, count, NULL, NULL, 0);
     if (rc >= 0) return 0;
     int err = errno;
     return err ? err : EINVAL;
+#endif
 }
 
 /* Compute relative remaining timespec from absolute CLOCK_MONOTONIC deadline. Returns 1 if expired. */

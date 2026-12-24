@@ -17,6 +17,7 @@
 #ifndef SE64_CRASHRING64_H
 #define SE64_CRASHRING64_H
 #include <stdint.h>
+#include "ios_select64.h" /* Added (iOS): Linux-only calls, one name each */
 #include <stddef.h>
 #include <unistd.h>
 #include <sys/syscall.h>
@@ -65,7 +66,7 @@ static inline uint64_t se_crash_stamp64(void) {
 }
 static inline uint32_t se_crash_mytid64(void) {
     uint32_t t = se_crash_tid64;
-    if (__builtin_expect(!t, 0)) { t = (uint32_t)syscall(SYS_gettid); se_crash_tid64 = t; }
+    if (__builtin_expect(!t, 0)) { t = (uint32_t)SE64_OS_GETTID(); se_crash_tid64 = t; }
     return t;
 }
 static inline void se_crash_event64(uint32_t op, uint64_t address, uint64_t size) {

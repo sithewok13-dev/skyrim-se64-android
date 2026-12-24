@@ -8,6 +8,7 @@
 #ifndef SE64_SEMAPHORE_H
 #define SE64_SEMAPHORE_H
 #include "events.h"
+#include "ios_select64.h" /* Added (iOS): Linux-only calls, one name each */
 #include "livectl_switch64.h"
 #include "jobpath64.h" /* R21 jobpath: jpsem targeted wake + jpwait BSJobs wait */
 #define SE_SEM_BASE UINT64_C(0x7400000000)
@@ -45,7 +46,7 @@ static inline uint64_t se_sem_extra_create64(SeCpu*c,SeSemaphores*t,int32_t init
  if(!n){
   n=calloc(1,sizeof(*n));if(!n){se_win_error(c,8);return 0;}
   pthread_condattr_t attr;int rc=pthread_condattr_init(&attr);
-  if(!rc){rc=pthread_condattr_setclock(&attr,CLOCK_MONOTONIC);if(!rc)rc=pthread_cond_init(&n->object.condition,&attr);pthread_condattr_destroy(&attr);}
+  if(!rc){rc=SE64_OS_CONDATTR_SETCLOCK_MONOTONIC(&attr);if(!rc)rc=pthread_cond_init(&n->object.condition,&attr);pthread_condattr_destroy(&attr);}
   if(rc){free(n);se_win_error(c,8);return 0;}
   n->next=t->extra;t->extra=n;
  }
@@ -81,7 +82,7 @@ static inline uint64_t se_sem_create(SeCpu*c,SeSemaphores*t,uint64_t security,in
  unsigned slot;SeSemaphore*p;
  if(t->count<SE_SEM_MAX){ /* fresh slots first */
   slot=t->count;p=&t->objects[slot];pthread_condattr_t attr;int rc=pthread_condattr_init(&attr);
-  if(!rc){rc=pthread_condattr_setclock(&attr,CLOCK_MONOTONIC);if(!rc)rc=pthread_cond_init(&p->condition,&attr);pthread_condattr_destroy(&attr);}
+  if(!rc){rc=SE64_OS_CONDATTR_SETCLOCK_MONOTONIC(&attr);if(!rc)rc=pthread_cond_init(&p->condition,&attr);pthread_condattr_destroy(&attr);}
   if(rc){pthread_mutex_unlock(&t->gate);se_win_error(c,8);return 0;}
   p->gen=0;++t->count;
  }else if(t->free_count){
@@ -236,7 +237,7 @@ static inline uint32_t se_sem_wait_close(SeCpu*c,SeSemaphores*t,unsigned api,uin
  else if(api==SE_SEM_WAIT){
   struct timespec end;int rc=0;
   if(milliseconds!=UINT32_MAX&&milliseconds){if(clock_gettime(CLOCK_MONOTONIC,&end)){pthread_mutex_unlock(&t->gate);c->error=SE_TARGET;return 0;}end.tv_sec+=milliseconds/1000;end.tv_nsec+=(long)(milliseconds%1000)*1000000;if(end.tv_nsec>=1000000000){++end.tv_sec;end.tv_nsec-=1000000000;}}
-  while(!p->count&&milliseconds){++p->waiters;rc=milliseconds==UINT32_MAX?pthread_cond_wait(&p->condition,&t->gate):pthread_cond_timedwait(&p->condition,&t->gate,&end);--p->waiters;if(rc==ETIMEDOUT&&!p->count)break;if(rc&&rc!=ETIMEDOUT){c->error=SE_TARGET;break;}}
+  while(!p->count&&milliseconds){++p->waiters;rc=milliseconds==UINT32_MAX?pthread_cond_wait(&p->condition,&t->gate):SE64_OS_COND_TIMEDWAIT_MONOTONIC(&p->condition,&t->gate,&end);--p->waiters;if(rc==ETIMEDOUT&&!p->count)break;if(rc&&rc!=ETIMEDOUT){c->error=SE_TARGET;break;}}
   if(p->count){--p->count;result=0;}else result=258;
  }else c->error=SE_TARGET;
  pthread_mutex_unlock(&t->gate);return result;

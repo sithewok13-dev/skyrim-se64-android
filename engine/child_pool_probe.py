@@ -303,7 +303,7 @@ if(child_dispatch_armed&&guest_threads.native.count&&main_guest_turn.held){
         {struct timespec limit;
          if(clock_gettime(CLOCK_REALTIME,&limit))return 6;
          limit.tv_sec+=10;
-         if(pthread_mutex_timedlock(&guest_execution.gate,&limit)){
+         if(SE64_OS_MUTEX_TIMEDLOCK(&guest_execution.gate,&limit)){
           const char*fail_path=getenv("SE64_CHILD_REPORT");FILE*fail=fail_path&&*fail_path?fopen(fail_path,"w"):stderr;
           if(fail){fprintf(fail,"{\"armed\":true,\"reacquire\":\"timeout\",\"notes\":\"a child still held the execution gate after the deadline; exiting 7 without a child snapshot; run under an external process timeout\"}\n");if(fail!=stderr)fclose(fail);}
           _exit(7);

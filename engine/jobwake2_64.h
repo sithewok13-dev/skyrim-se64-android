@@ -27,6 +27,7 @@
 #ifndef SE64_JOBWAKE2_64_H
 #define SE64_JOBWAKE2_64_H
 #include <sys/syscall.h>
+#include "ios_select64.h" /* Added (iOS): Linux-only calls, one name each */
 #ifndef SE64_JW2_EPOCH_SITE
 #define SE64_JW2_EPOCH_SITE UINT64_C(0x1405fec52) /* helper go-wait return */
 #endif
@@ -64,7 +65,7 @@ __attribute__((weak)) uint64_t se64_jw2_list_mask64[SE64_JW2_LISTS], se64_jw2_li
 
 static inline uint32_t se64_jw2_tid64(void) {
     static __thread uint32_t tid;
-    if (!tid) tid = (uint32_t)syscall(SYS_gettid);
+    if (!tid) tid = (uint32_t)SE64_OS_GETTID();
     return tid;
 }
 /* slot of the calling thread in the tid table (-1 if full) */

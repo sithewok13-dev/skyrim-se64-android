@@ -7,6 +7,7 @@
 #ifndef SE64_XTIME64_H
 #define SE64_XTIME64_H
 #include "runtime.h"
+#include "ios_select64.h" /* Added (iOS): Linux-only calls, one name each */
 #include "time_scale64.h"
 #include <time.h>
 #define SE_XTIME_EPOCH64 INT64_C(0x19DB1DED53E8000)
@@ -21,7 +22,7 @@ static inline int se_xtime_get_ticks_import64(SeCpu*c,uint64_t filetime){
  * identity profile are unchanged. */
 typedef struct{uint64_t anchor_filetime;struct timespec anchor;int ready;}SeAdvancingClock64;
 static inline int se_advancing_filetime64_scaled(SeAdvancingClock64*s,const SeTimeScale64*scale,uint64_t anchor_filetime,uint64_t*out){
- struct timespec now;if(clock_gettime(CLOCK_BOOTTIME,&now))return -1;
+ struct timespec now;if(clock_gettime(SE64_OS_CLOCK_BOOTTIME,&now))return -1;
  if(!s->ready){s->anchor_filetime=anchor_filetime;s->anchor=now;s->ready=1;}
  int64_t ns=0;
  if(se_time_scale_elapsed_ns64(scale,&s->anchor,&now,&ns))return -1;

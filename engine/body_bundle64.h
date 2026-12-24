@@ -4,6 +4,7 @@
 #ifndef SE64_BODY_BUNDLE64_H
 #define SE64_BODY_BUNDLE64_H
 #include "body_abi64.h"
+#include "ios_select64.h" /* Added (iOS): Linux-only calls, one name each */
 #include "dispatch_fast64.h"
 /* SE64_DIRECT_CALLS is a bundle/driver compile profile, never part of the
  * immutable runtime.h identity: a TU that is built with it includes the site
@@ -105,7 +106,7 @@ static inline int se_body_bundle_unknown_detail64(SeBodyBundleHandle64 *h,SeCpu 
  if(nearest)snprintf(symbol,sizeof symbol,"se_body_entry_body_%016llx+0x%llx",(unsigned long long)nearest,(unsigned long long)(target-nearest));
  else strcpy(symbol,"unavailable-rebuild-bundle-with-diagnostics");
  fprintf(stderr,"body_bundle_unknown_stop64 target=0x%llx pc=0x%llx thread=%ld teb=0x%llx nearest_symbol=%s nearest_is_lower_root=1 bundle_id=%s runtime_sha256=%s status=SE_TARGET\n",
-  (unsigned long long)target,(unsigned long long)c->rip,(long)syscall(SYS_gettid),
+  (unsigned long long)target,(unsigned long long)c->rip,(long)SE64_OS_GETTID(),
   (unsigned long long)c->gs_base,symbol,id,runtime);
  if(!c->error)c->error=SE_TARGET;
  return c->error;

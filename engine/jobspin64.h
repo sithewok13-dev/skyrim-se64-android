@@ -28,6 +28,7 @@
 #define SE64_JOBSPIN64_H
 
 #include <errno.h>
+#include "ios_select64.h" /* Added (iOS): Linux-only calls, one name each */
 #include <limits.h>
 #include <sched.h>
 #include <stdint.h>
@@ -210,7 +211,7 @@ static inline int se64_jobspin_sleep_us64(unsigned us) {
     struct timespec req = { 0, (long)us * 1000L };
     struct timespec rem = { 0, 0 };
     int rc;
-    while ((rc = clock_nanosleep(CLOCK_MONOTONIC, 0, &req, &rem)) == EINTR) {
+    while ((rc = SE64_OS_CLOCK_NANOSLEEP(CLOCK_MONOTONIC, 0, &req, &rem)) == EINTR) {
         req = rem;
     }
     if (rc != 0) return -1;

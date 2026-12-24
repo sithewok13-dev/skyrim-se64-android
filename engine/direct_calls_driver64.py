@@ -46,7 +46,7 @@ __attribute__((weak, visibility("default"))) int se64_direct_account64(int allow
  if (allowed) {
   if ((++se64_direct_hits64 & UINT64_C(0x3ffff)) == 0)
    fprintf(stderr, "se64_direct_sites thread=%ld hits=%llu refused=%llu\n",
-           (long)syscall(SYS_gettid), (unsigned long long)se64_direct_hits64,
+           (long)SE64_OS_GETTID(), (unsigned long long)se64_direct_hits64,
            (unsigned long long)se64_direct_refused64);
  } else ++se64_direct_refused64;
  return allowed;

@@ -55,6 +55,7 @@
 #ifndef SE64_NT_DIAG64_H
 #define SE64_NT_DIAG64_H
 #include <stdio.h>
+#include "ios_select64.h" /* Added (iOS): Linux-only calls, one name each */
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -138,7 +139,7 @@ static inline uint64_t se_ntdiag_now(void) {
 /* Row of the calling host thread (claimed once, then cached in TLS; a fork child inherits the
  * TLS pointer but the rows survive, so only the cache is dropped like se_turn_row_after_fork). */
 static inline SeNtDiagRow64 *se_ntdiag_row(void) {
-    long tid = (long)syscall(SYS_gettid);
+    long tid = (long)SE64_OS_GETTID();
     for (unsigned i = 0; i < SE64_NTDIAG_ROWS64; ++i) {
         SeNtDiagRow64 *r = &se_ntdiag_rows64[i];
         long empty = 0;

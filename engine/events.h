@@ -10,6 +10,7 @@
 #ifndef SE64_EVENTS_H
 #define SE64_EVENTS_H
 #include "win64.h"
+#include "ios_select64.h" /* Added (iOS): Linux-only calls, one name each */
 #include "syncfast64.h"
 #include "jobspin64.h"
 #define SE_EVENT_BASE UINT64_C(0x7300000000)
@@ -74,7 +75,7 @@ static inline uint64_t se_event_create(SeCpu*c,SeEvents*t,uint64_t security,uint
  unsigned slot;SeEvent*p;
  if(t->count<t->capacity){ /* fresh slots first: generation 0, prefix layout */
   slot=t->count;p=&t->events[slot];pthread_condattr_t attr;int rc=pthread_condattr_init(&attr);
-  if(!rc){rc=pthread_condattr_setclock(&attr,CLOCK_MONOTONIC);if(!rc)rc=pthread_cond_init(&p->condition,&attr);pthread_condattr_destroy(&attr);}
+  if(!rc){rc=SE64_OS_CONDATTR_SETCLOCK_MONOTONIC(&attr);if(!rc)rc=pthread_cond_init(&p->condition,&attr);pthread_condattr_destroy(&attr);}
   if(rc){pthread_mutex_unlock(&t->gate);se_win_error(c,8);return 0;}
   p->gen=0;++t->count;
  }else if(t->expanded&&t->free_count){
@@ -172,7 +173,7 @@ static inline uint32_t se_event_operation(SeCpu*c,SeEvents*t,unsigned api,uint64
    end.tv_sec+=milliseconds/1000;end.tv_nsec+=(long)(milliseconds%1000)*1000000;if(end.tv_nsec>=1000000000){++end.tv_sec;end.tv_nsec-=1000000000;}
   }
   while(!p->signaled&&milliseconds){
-   ++p->waiters;rc=milliseconds==UINT32_MAX?pthread_cond_wait(&p->condition,&t->gate):pthread_cond_timedwait(&p->condition,&t->gate,&end);--p->waiters;
+   ++p->waiters;rc=milliseconds==UINT32_MAX?pthread_cond_wait(&p->condition,&t->gate):SE64_OS_COND_TIMEDWAIT_MONOTONIC(&p->condition,&t->gate,&end);--p->waiters;
    if(rc==ETIMEDOUT&&!p->signaled)break;
    if(rc&&rc!=ETIMEDOUT){c->error=SE_TARGET;break;}
   }

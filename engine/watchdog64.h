@@ -3,6 +3,7 @@
 /* Opt-in diagnostic watchdog and synchronization trace. Snapshots are racy and
  * read-only; all guest-visible state is left untouched. */
 #include <stdio.h>
+#include "ios_select64.h" /* Added (iOS): Linux-only calls, one name each */
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -101,7 +102,7 @@ static inline int se64_watch_apply_period64(const SeCpu*main_cpu,SeGuestThreads*
  if(!period||period>86400u)return 0;
  if(__atomic_load_n(&se64_watch_started64,__ATOMIC_ACQUIRE)){__atomic_store_n(&se64_watch_period_live64,period,__ATOMIC_RELEASE);return 1;}
  if(!main_cpu&&!threads&&!win)return 0;
- se64_watch_ctx=(Se64Watch){main_cpu,threads,win,period,(long)syscall(SYS_gettid)};
+ se64_watch_ctx=(Se64Watch){main_cpu,threads,win,period,(long)SE64_OS_GETTID()};
  pthread_t th;
  if(pthread_create(&th,NULL,se64_watch_thread,&se64_watch_ctx))return 0;
  pthread_detach(th);

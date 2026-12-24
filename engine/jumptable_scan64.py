@@ -28,6 +28,11 @@ Soundness rules (a table is emitted only when all hold):
     function with all its CHAININFO fragments, or for a leaf function without
     .pdata, [entry, next .pdata start); an entry that fails rejects the table.
 
+The bound proof also follows the index through calls when it is in a
+non-volatile register, through `cmov` (both values bounded), and through
+`lea idx, [k + disp]` where k holds one constant on every path; only where
+that fails, the equal edge of `cmp idx, imm; je/jne` gives the exact value.
+
 Owning functions: every .pdata chain group, plus every direct call/jmp target
 outside .pdata (leaf functions), found transitively.  A leaf root must be an
 instruction start of the linear decode of its gap between .pdata entries, and
@@ -35,7 +40,8 @@ its branch source must not lie in a proven table's bytes or inside an
 instruction decoded on a path from a .pdata start.  A real branch that lands
 inside the first instruction of a padded function start (after int3 padding,
 16-byte aligned) seeds that start instead.  One leaf start with no direct
-branch to it (0x1414e7830) is named explicitly.  The CFG of each function
+branch to it (0x1414e7830) is named explicitly.  Padded starts that nothing
+branches to are scanned last, under extra checks (see the pass below).  The CFG of each function
 is built by recursive descent; proven table edges are added and the scan is
 repeated until it is stable, so nested switches reachable only through another
 table's cases are proven too.  Every accepted table is re-verified against the
@@ -83,6 +89,13 @@ import os
 DEBUG = bool(os.environ.get('JT_DEBUG'))
 LEAF_MAP_SPAN = 16384
 MAX_MAP_TARGETS = 256          # lift.Function rejects larger local target sets
+# Registers a call may change.  Every proof that follows a value across a
+# call (image_base_at, upper32_zero and the bound proof in bound_facts) takes
+# the Windows x64 rule that a callee keeps rbx, rbp, rsi, rdi and r12-r15.
+# Compiled code keeps it; a function with no .pdata may only skip the unwind
+# info because it changes none of them.  Hand-written code that broke the
+# rule without unwind info would make such a proof wrong; none is known in
+# the game, and the bound proof is the place this matters most.
 VOLATILE = ('rax','rcx','rdx','r8','r9','r10','r11')
 
 # ---------------------------------------------------------------- .pdata model
@@ -340,10 +353,50 @@ def reg_const(cfg, point, key):
         return vals.pop()
     return None
 
-def guard_of(cfg, jcc, point, key):
+def reg_value(cfg, point, key):
+    """The exact 64-bit value `key` holds at `point` on every path, else None.
+    Each path's last write must be `mov reg, imm` (a 32-bit write zero-extends,
+    a 64-bit immediate is sign-extended; values are unsigned) or `xor reg, reg`, and all must give
+    the same value.  Calls keep only the non-volatile registers."""
+    memo = {}; visiting = set(); budget = [max(20000, 4 * len(cfg.ins))]; vals = set()
+    def prove(pc):
+        if pc in memo: return memo[pc]
+        if pc in visiting: return True
+        budget[0] -= 1
+        if budget[0] < 0: return False
+        visiting.add(pc); ins = cfg.ins[pc]; ok = False
+        if writes_reg(ins, key):
+            d = reg_op(ins, 0); ops = ins.operands
+            if (d is not None and reg_key(ins, d.reg) == key and d.size in (4, 8) and len(ops) == 2
+                    and not is_high8(ins, d.reg)):
+                mask = (1 << (8 * d.size)) - 1
+                if ins.mnemonic == 'mov' and ops[1].type == x86.X86_OP_IMM:
+                    vals.add(ops[1].imm & mask); ok = True
+                elif ins.mnemonic == 'xor' and ops[1].type == x86.X86_OP_REG and ops[1].reg == ops[0].reg:
+                    vals.add(0); ok = True
+        elif ins.mnemonic == 'call':
+            ok = key not in VOLATILE and at(pc)
+        else:
+            ok = at(pc)
+        visiting.discard(pc); memo[pc] = ok
+        return ok
+    def at(pc):
+        ps = cfg.pred.get(pc, ())
+        return bool(ps) and all(prove(p) for p in ps)
+    if at(point) and len(vals) == 1:
+        return vals.pop()
+    return None
+
+EQ_EDGE = {'je': 'taken', 'jz': 'taken', 'jne': 'fall', 'jnz': 'fall'}
+
+def guard_of(cfg, jcc, point, key, eq=False):
     """If the edge jcc->point is the in-bounds edge of `cmp key, imm; jcc`,
-    return (bound, width, cmp_pc); 'out' for the out-of-bounds edge; else None."""
+    return (bound, width, cmp_pc); 'out' for the out-of-bounds edge; else None.
+    With eq, the equal edge of `cmp key, imm; je/jne` gives the exact value
+    imm (the other edge says nothing: None)."""
     rule = COND_IN.get(jcc.mnemonic)
+    if rule is None and eq and jcc.mnemonic in EQ_EDGE:
+        rule = (EQ_EDGE[jcc.mnemonic], 0)
     if rule is None or not jcc.operands or jcc.operands[0].type != x86.X86_OP_IMM: return None
     taken_t = jcc.operands[0].imm; fall_t = jcc.address + jcc.size
     if taken_t == fall_t: return None
@@ -365,7 +418,7 @@ def guard_of(cfg, jcc, point, key):
     else:
         return None
     if edge != rule[0]:
-        return 'out'
+        return None if jcc.mnemonic in EQ_EDGE else 'out'
     imm = imm & ((1 << (8 * lhs.size)) - 1)   # unsigned compare
     b = imm + rule[1]
     if not 0 <= b < 4096: return 'out'
@@ -425,7 +478,7 @@ def mem_guard(cfg, load_pc, load):
         cur = p.address
     return None
 
-def bound_facts(cfg, point, key):
+def bound_facts(cfg, point, key, eq=False):
     """All-paths backward proof that the 64-bit value of `key` at `point` is
     bounded.  Returns a set of (bound, remap) facts, remap=(byte_table_rva,
     pc) when the value came through a guarded byte-table lookup; or None."""
@@ -439,14 +492,14 @@ def bound_facts(cfg, point, key):
         for p in ps:
             pi = cfg.ins[p]
             if pi.mnemonic.startswith('j') and pi.mnemonic != 'jmp':
-                g = guard_of(cfg, pi, pc, key)
+                g = guard_of(cfg, pi, pc, key, eq)
                 gkey, gneed = key, need
                 if g is None:
                     # The guard may test a register the index was copied from
                     # (mov rax, r8; cmp r8d, N; ja): same value at the guard.
                     al = copy_alias(cfg, pi.address, key)
                     if al is not None:
-                        g = guard_of(cfg, pi, pc, al[0])
+                        g = guard_of(cfg, pi, pc, al[0], eq)
                         gkey, gneed = al[0], min(need, al[1])
                 if g == 'out': return FAIL
                 if g is not None:
@@ -498,8 +551,27 @@ def bound_facts(cfg, point, key):
                         for bk, ik in ((a, b2), (b2, a)):
                             if bk != ik and image_base_at(cfg, pc, bk):
                                 r = through(pc, ik, 64, (mm.disp, pc)); break
+            elif (dk and m.startswith('cmov') and s is not None and d.size == s.size and d.size in (4, 8)
+                  and not is_high8(ins, s.reg)):
+                # The result is either the old value or the source (a 32-bit
+                # cmov zero-extends in both cases): both must be bounded.
+                w = min(need, d.size * 8)
+                r1 = through(pc, key, w, remap)
+                r2 = through(pc, reg_key(ins, s.reg), w, remap) if r1 is not FAIL else FAIL
+                r = FAIL if r2 is FAIL else (r1 | r2)
+            elif dk and m == 'lea' and d.size in (4, 8) and len(ops) == 2 and ops[1].type == x86.X86_OP_MEM:
+                # lea idx, [k + disp] where k holds one known constant on
+                # every path: the index is that exact constant.
+                mm = ops[1].mem
+                if mm.base and not mm.index and not mm.segment and reg_key(ins, mm.base) not in ('rip', key):
+                    c = reg_value(cfg, pc, reg_key(ins, mm.base))
+                    if c is not None:
+                        v = (c + mm.disp) & ((1 << (8 * d.size)) - 1)
+                        if 0 <= v < 4096: r = {(v, remap)}
         elif m == 'call':
-            r = FAIL
+            # The Windows x64 ABI keeps the non-volatile registers across a
+            # call (image_base_at and upper32_zero rely on the same rule).
+            r = through(pc, key, need, remap) if key not in VOLATILE else FAIL
         else:
             r = through(pc, key, need, remap)
         visiting.discard(st); memo[st] = r
@@ -568,6 +640,10 @@ def table_info(cfg, jump, lo_hi_inside, lo, hi):
     akey = reg_key(add, add.operands[1].reg)
     if not image_base_at(cfg, add.address, akey): return 'base-add'
     facts = bound_facts(cfg, load.address, ikey)
+    if not facts:
+        # Only where the plain proof fails, also use `cmp idx, imm; je/jne`
+        # (the equal edge fixes the value), so no earlier table changes.
+        facts = bound_facts(cfg, load.address, ikey, eq=True)
     if not facts: return 'no-bound'
     remaps = {f[1] for f in facts}
     if len(remaps) != 1: return 'mixed-remap'
@@ -815,6 +891,7 @@ def good_seed(r):
     return leaf_window(r) and r in gap_starts(r)
 
 leaf_roots = set()
+branch_hits = set()   # rvas outside .pdata that a real direct branch in .pdata code targets
 for b in starts:
     code = bytes(data[b:ends[b]])
     for addr, size, mn, ops in mdl.disasm_lite(code, base + b):
@@ -823,6 +900,7 @@ for b in starts:
         if not mt: continue
         r = int(mt.group(1), 16) - base
         if in_data(addr - base, size): continue    # not a real branch
+        if outside_pdata(r): branch_hits.add(r)
         if good_seed(r):
             leaf_roots.add(r)
         elif leaf_window(r):
@@ -864,15 +942,170 @@ while work:
         if tgt is not None and mn != 'call': pending.append(tgt)
         pending.append(pc + size)
 extra['leaf_roots'] = len(leaf_roots)
+leaf_covered = set()  # every instruction (va) of the leaf scans' CFGs
 for r in sorted(leaf_roots):
     if only_func is not None and only_func - base != r: continue
     lo, hi = base + r, base + next_pdata_start(r)
     inside = lambda va, lo=lo, hi=hi: lo <= va < hi
     accepted, cfg, rej = analyse([lo], inside, lo, hi)
+    leaf_covered.update(cfg.ins)
     if not accepted and not rej: continue
     maps = {j: lo for j in body_map(lo, lo, min(hi, lo + LEAF_MAP_SPAN), accepted)}
     for j in list(accepted) + list(rej): _owner.setdefault(j, lo)
     emit('leaf', accepted, rej, maps)
+
+# ------------------------------------- unreferenced padded leaf starts
+# Leaf functions reached only through pointers (vtables, callbacks) have no
+# direct branch to them, so the discovery above never seeds them.  A padded
+# start (int3 padding up to 16-byte alignment) is taken as such a function's
+# entry only when all of these hold, else nothing is emitted for it:
+#  * the padding follows a ret or jmp (or begins the gap), so it is the end
+#    of the code before, not a `call <noreturn>; int3` inside a function;
+#  * no instruction it reaches was decoded by an earlier .pdata or leaf scan;
+#  * a table is proven in its CFG by the same all-paths rules as above;
+#  * no direct branch from code outside its CFG (.pdata code, or any linear
+#    decode of the gaps other than proven table bytes) lands on any
+#    of its instructions or inside one, other than the start itself, and no
+#    case target or body start emitted so far is one of its instructions;
+#  * padding that follows table bytes counts only after a proven table.
+# The tables found here use the leaf window [start, next .pdata start).
+gap_list = []
+_prev_end = text_ranges[0][0]
+for k, b in enumerate(starts):
+    if b > _prev_end: gap_list.append((_prev_end, b))
+    _prev_end = max(_prev_end, ends[b])
+gap_hits = {}         # rva -> source rvas, every direct branch of the gaps' linear decodes
+gap_code = {}         # gap start -> [(rva, size, mnemonic)] in order
+for g0, g1 in gap_list:
+    got = gap_starts(g0); seq = []
+    for r in sorted(got):
+        it = next(mdl.disasm_lite(bytes(data[r:r + 16]), base + r, count=1), None)
+        if it is None: continue
+        _, size, mn, ops = it
+        seq.append((r, size, mn))
+        if mn in ('call', 'jmp', 'loop', 'loope', 'loopne') or mn.startswith('j'):
+            mt = br_re.match(ops)
+            if mt: gap_hits.setdefault(int(mt.group(1), 16) - base, []).append(r)
+    gap_code[g0] = seq
+pad_roots = 0
+ENDING = ('ret', 'retf', 'jmp')
+table_ends = {}       # (end // 64) -> ends of every proven table's bytes (dword and byte tables)
+table_spans = set()   # [lo, hi) of every proven table's bytes
+def note_table_ends():
+    for p in proven:
+        t = int(p['table_rva'], 16)
+        spans = [(t, t + 4 * p['count'])]
+        bt = _byte_tables.get(int(p['jump'], 16))
+        if bt is not None: spans.append((bt[0], bt[0] + bt[1]))
+        for a, e in spans:
+            table_ends.setdefault(e // 64, set()).add(e); table_spans.add((a, e))
+note_table_ends()
+pad_why = {}
+PAD_ROOTS = not os.environ.get('JT_NO_PAD_ROOTS')   # JT_NO_PAD_ROOTS=1 skips this pass
+def start_kind(seq, n, g0):
+    """Why seq[n] (16-byte aligned, not int3) may begin a function, or None:
+    the gap's start (a .pdata function ends there), int3 padding after a
+    ret/jmp, after the gap's start or after a proven table's bytes.  An
+    aligned instruction right after a ret/jmp with no padding is not taken:
+    inside a function that is often just a block, and its own start is the
+    one place a branch may land unchecked."""
+    r = seq[n][0]
+    if n == 0 and r == g0: return 'gap start'      # right after a .pdata function's end
+    if n and seq[n - 1][2] == 'int3':
+        m = n - 1
+        while m >= 0 and seq[m][2] == 'int3': m -= 1
+        if m >= 0 and seq[m][2] in ENDING and seq[m][0] + seq[m][1] == seq[m + 1][0]: return 'padding'
+        if m < 0 and seq[0][0] == g0: return 'padding'
+    if after_table(r): return 'after table'
+    return None
+
+def after_table(r):
+    """r is a proven table's end, or only int3 padding lies between the two."""
+    return any(e <= r < e + 64 and all(x == 0xcc for x in data[e:r])
+               for k in (r // 64, r // 64 - 1) for e in table_ends.get(k, ()))
+
+def try_start(r, g1):
+    """Scan a candidate start; emit its tables when every check holds."""
+    global pad_roots
+    if r in leaf_roots or r in path_ins or base + r in leaf_covered:
+        if DEBUG: pad_why[r] = 'known'
+        return False
+    lo, hi = base + r, base + g1
+    inside = lambda va, lo=lo, hi=hi: lo <= va < hi
+    # table_info notes byte tables for every jump it tries; a candidate that
+    # is turned down must not leave its notes behind (it may have re-tried a
+    # jump proven elsewhere, with another bound).
+    saved_bt = dict(_byte_tables)
+    def turn_down(why):
+        _byte_tables.clear(); _byte_tables.update(saved_bt)
+        if DEBUG and why: pad_why[r] = why
+        return False
+    accepted, cfg, rej = analyse([lo], inside, lo, hi)
+    if not accepted: return turn_down(None)
+    if any(pc - base in path_ins or pc in leaf_covered for pc in cfg.ins):
+        return turn_down('shared code')
+    # The final analyse round proved each accepted jump, so its byte table
+    # note (only where that proof used one) is the current one.
+    for j in accepted:
+        if not accepted[j][3]['byte_index']: _byte_tables.pop(j, None)
+    own = [(t, t + 4 * d['count']) for _, (t, _, _, d) in accepted.items()]
+    own += [(_byte_tables[j][0], _byte_tables[j][0] + _byte_tables[j][1]) for j in accepted if j in _byte_tables]
+    def outside_src(q):
+        # A "branch" decoded from proven table bytes (this one's or any
+        # other's) is data, not a way in.
+        return (base + q not in cfg.ins and not any(a <= q < b for a, b in own)
+                and not any(a <= q < b for a, b in table_spans))
+    for pc, ins in cfg.ins.items():
+        for q in range(pc - base, pc - base + ins.size):
+            if q == r: continue
+            if q in branch_hits or any(outside_src(x) for x in gap_hits.get(q, ())):
+                return turn_down('entered at %x' % (base + q))
+    # A case target of a table proven elsewhere is a way in too.
+    hit = next((pc for pc in cfg.ins if pc != lo and hex(pc) in result), None)
+    if hit is not None:
+        return turn_down('table target %x' % hit)
+    pad_roots += 1
+    leaf_covered.update(cfg.ins)
+    maps = {j: lo for j in body_map(lo, lo, min(hi, lo + LEAF_MAP_SPAN), accepted)}
+    for j in list(accepted) + list(rej): _owner.setdefault(j, lo)
+    emit('leaf', accepted, rej, maps)
+    note_table_ends()
+    return True
+
+tried = set()
+for _round in range(8 if PAD_ROOTS else 0):
+    found = False
+    for g0, g1 in gap_list:
+        seq = gap_code[g0]
+        cands = []
+        for n, (r, size, mn) in enumerate(seq):
+            if mn == 'int3' or r % 16 or r in tried: continue
+            why = start_kind(seq, n, g0)
+            if why is None:
+                if DEBUG: pad_why[r] = 'not a start'
+                continue
+            cands.append(r)
+        # A proven table's end (after any int3 padding) that the gap's decode
+        # did not reach, because the table bytes decoded as something else.
+        for k in range(g0 // 64, (g1 + 63) // 64):
+            for e in table_ends.get(k, ()):
+                r = (e + 15) & ~15
+                if g0 <= e and r < g1 and r not in tried and after_table(r) and data[r] != 0xcc:
+                    cands.append(r)
+        # Each start is tried with the code up to the next start.
+        cands = sorted(set(cands))
+        for r in cands:
+            if only_func is not None and only_func - base != r: continue
+            if r in tried: continue
+            k = bisect.bisect_right(cands, r)
+            stop = cands[k] if k < len(cands) else g1
+            if not has_jmpreg.search(bytes(data[r:stop])): continue
+            tried.add(r)
+            if try_start(r, g1): found = True
+    if not found: break
+extra['pad_roots'] = pad_roots
+if DEBUG:
+    for r, why in sorted(pad_why.items()): print('pad-skip', hex(base + r), why, file=sys.stderr)
 
 json.dump({'functions':result,'bounded_readonly_original_tables_only':True,'proven':proven},open(out,'w'))
 print(json.dumps(stats),'functions',len(result))

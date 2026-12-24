@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include "../ios_select64.h" /* Added (iOS): Linux-only calls, one name each */
 /* Typed Win64 DirectInput 8 keyboard/Mouse2 bridge. Guest HWNDs remain
  * process-owned capabilities; the caller need not own the window thread.
  * Lifecycle calls share a recursive native gate, never thread-local devices.
@@ -123,8 +124,8 @@ static void queue_event(SeDInput8*p,SeInputDevice*d,uint32_t offset,uint32_t dat
 static uint32_t acquisition_error(const SeInputDevice*d){return d->input_lost?SE_DI_INPUTLOST:SE_DI_NOTACQUIRED;}
 static int read_clock(SeDInput8*p,uint64_t*out){
  if(p->clock_operation)return p->clock_operation(p->clock_context,out);
-#ifdef CLOCK_BOOTTIME
- struct timespec t;if(clock_gettime(CLOCK_BOOTTIME,&t)||t.tv_sec<0)return 0;
+#if defined(CLOCK_BOOTTIME) || defined(__APPLE__)
+ struct timespec t;if(clock_gettime(SE64_OS_CLOCK_BOOTTIME,&t)||t.tv_sec<0)return 0;
  *out=(uint64_t)t.tv_sec*1000+(uint64_t)t.tv_nsec/1000000;return 1;
 #else
  return 0;

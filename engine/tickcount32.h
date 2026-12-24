@@ -3,6 +3,7 @@
 #ifndef SE64_TICKCOUNT32_H
 #define SE64_TICKCOUNT32_H
 #include "time64.h"
+#include "ios_select64.h" /* Added (iOS): Linux-only calls, one name each */
 static inline int se_tickcount_millis32(int64_t seconds,int64_t nanoseconds,uint32_t*out){
  if(!out||seconds<0||nanoseconds<0||nanoseconds>=INT64_C(1000000000))return 0;
  /* Reduce before multiplying: even INT64_MAX seconds cannot overflow this
@@ -12,9 +13,9 @@ static inline int se_tickcount_millis32(int64_t seconds,int64_t nanoseconds,uint
 }
 static inline int se_posix_tickcount32(void*unused,uint64_t*out){
  (void)unused;if(!out)return 0;
-#ifdef CLOCK_BOOTTIME
+#if defined(CLOCK_BOOTTIME) || defined(__APPLE__)
  struct timespec t;uint32_t value;
- if(clock_gettime(CLOCK_BOOTTIME,&t)||!se_tickcount_millis32(t.tv_sec,t.tv_nsec,&value))return 0;
+ if(clock_gettime(SE64_OS_CLOCK_BOOTTIME,&t)||!se_tickcount_millis32(t.tv_sec,t.tv_nsec,&value))return 0;
  *out=value;return 1;
 #else
  return 0;

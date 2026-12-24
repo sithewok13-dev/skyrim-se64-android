@@ -8,6 +8,7 @@
 #ifndef SE64_PERF_COUNTER64_H
 #define SE64_PERF_COUNTER64_H
 #include "abi.h"
+#include "ios_select64.h" /* Added (iOS): Linux-only calls, one name each */
 #include "time_scale64.h"
 #include <pthread.h>
 #include <time.h>
@@ -22,7 +23,7 @@ static inline int se_advancing_counter64_scaled(SeAdvancingCounter64*s,const SeT
  if(pthread_mutex_lock(&s->gate))return -1;
  /* Sample under the anchor lock. A pre-lock sample can be older than the
   * first anchor installed by another thread and spuriously stop the clock. */
- struct timespec now;if(clock_gettime(CLOCK_BOOTTIME,&now)){pthread_mutex_unlock(&s->gate);return -1;}
+ struct timespec now;if(clock_gettime(SE64_OS_CLOCK_BOOTTIME,&now)){pthread_mutex_unlock(&s->gate);return -1;}
  if(!s->ready){s->anchor=anchor;s->start=now;s->ready=1;}
  int64_t ns=0;int ok=!se_time_scale_elapsed_ns64(scale,&s->start,&now,&ns);uint64_t base=s->anchor;pthread_mutex_unlock(&s->gate);
  if(!ok)return -1;

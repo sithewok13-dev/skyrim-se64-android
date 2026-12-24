@@ -2071,6 +2071,9 @@ static void mixer_pacing_diag64(SeXAudioPacingDiag64*d,uint32_t frames,uint32_t 
  *  SE64_AUDIO_PRIO=fifo:1..99|nice:-20..19  mixer thread policy, fail open
  *  SE64_AUDIO_STATS=1  one xaudio_mixer_stats64 line per 10 s */
 typedef struct{uint32_t quanta;int refill,stats;}SeXAudioTune64;
+/* Added (iOS): placed here, after the last __LINE__ use, so the Linux build's
+ * diagnostic line numbers stay as they were */
+#include "ios_select64.h"
 static void mixer_tune64(SeXAudioTune64*t){
  memset(t,0,sizeof(*t));const char*v=getenv("SE64_AUDIO_TARGET_QUANTA");
  if(v&&*v){char*e=NULL;long n=strtol(v,&e,10);if(!*e&&n>=2&&n<=16)t->quanta=(uint32_t)n;else fprintf(stderr,"xaudio_mixer_tune64 target_quanta invalid=%s ignored\n",v);}
@@ -2082,8 +2085,15 @@ static void mixer_tune64(SeXAudioTune64*t){
    struct sched_param sp={.sched_priority=(int)n};rc=pthread_setschedparam(pthread_self(),SCHED_FIFO,&sp);
    fprintf(stderr,"xaudio_mixer_prio64 request=%s rc=%d%s\n",v,rc,rc?" (refused, default policy kept)":"");
   }else if(!strncmp(v,"nice:",5)&&(n=strtol(v+5,&e,10),!*e&&n>=-20&&n<=19)){
+#if defined(__APPLE__)
+   /* Added (iOS): no nice value per thread id (setpriority would read the id as a
+    * process id): refused, the default priority is kept */
+   (void)n;errno=ENOTSUP;rc=-1;
+   fprintf(stderr,"xaudio_mixer_prio64 request=%s rc=%d errno=%d (no per-thread nice here)\n",v,rc,errno);
+#else
    errno=0;rc=setpriority(PRIO_PROCESS,(id_t)syscall(SYS_gettid),(int)n);
    fprintf(stderr,"xaudio_mixer_prio64 request=%s rc=%d errno=%d nice_now=%d\n",v,rc,rc?errno:0,getpriority(PRIO_PROCESS,(id_t)syscall(SYS_gettid)));
+#endif
   }else fprintf(stderr,"xaudio_mixer_prio64 request=%s invalid ignored\n",v);
  }
  if(t->quanta||t->refill||t->stats)fprintf(stderr,"xaudio_mixer_tune64 target_quanta=%u refill=%d stats=%d\n",t->quanta?t->quanta:2,t->refill,t->stats);
@@ -2171,7 +2181,7 @@ static void*mixer_thread(void*arg){
  const char*diagnostic=getenv("SE64_AUDIO_PACING_DIAG");
  SeXAudioPacingDiag64 diag={.enabled=diagnostic&&!strcmp(diagnostic,"1")};
  diag.begin=diag.last=se_xaudio27_mixer_clock64();
- if(diag.enabled){diag.begin_cpu=mixer_cpu_clock64();diag.native_tid=(long)syscall(SYS_gettid);}
+ if(diag.enabled){diag.begin_cpu=mixer_cpu_clock64();diag.native_tid=(long)SE64_OS_GETTID();}
  se_xaudio_native_cost64=(SeXAudioNativeCost64){.enabled=diag.enabled};
  SeXAudioTune64 tune;mixer_tune64(&tune);
  SeXAudioStats64 stats={.last=se_xaudio27_mixer_clock64(),.occ_min=UINT64_MAX};uint64_t stats_target=0;

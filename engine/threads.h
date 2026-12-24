@@ -7,6 +7,7 @@
 #ifndef SE64_THREADS_H
 #define SE64_THREADS_H
 #include "semaphore.h"
+#include "ios_select64.h" /* Added (iOS): Linux-only calls, one name each */
 #include <stdlib.h>
 #include <sys/types.h>
 #include <sys/syscall.h>
@@ -92,7 +93,7 @@ static inline int se_thread_join_locked(SeThread*p){
 }
 static inline void*se_thread_main(void*raw){
  SeThread*p=raw;SeThreads*t=p->owner;pthread_mutex_lock(&t->gate);
- p->native_tid=(pid_t)syscall(SYS_gettid);pthread_cond_broadcast(&p->changed);
+ p->native_tid=(pid_t)SE64_OS_GETTID();pthread_cond_broadcast(&p->changed);
  while(p->suspended)pthread_cond_wait(&p->changed,&t->gate);
  pthread_mutex_unlock(&t->gate);uint32_t result=0;
  int fault=t->invoke(t->context,p->start,p->parameter,p->id,&result);
@@ -122,7 +123,7 @@ static inline uint64_t se_thread_create(SeCpu*c,SeThreads*t,uint64_t security,ui
  unsigned slot;int reused=0;SeThread*p;
  if(t->count<SE_THREAD_MAX){ /* fresh slots first */
   slot=t->count;p=&t->objects[slot];pthread_condattr_t attr;int rc=pthread_condattr_init(&attr);
-  if(!rc){rc=pthread_condattr_setclock(&attr,CLOCK_MONOTONIC);if(!rc)rc=pthread_cond_init(&p->changed,&attr);pthread_condattr_destroy(&attr);}
+  if(!rc){rc=SE64_OS_CONDATTR_SETCLOCK_MONOTONIC(&attr);if(!rc)rc=pthread_cond_init(&p->changed,&attr);pthread_condattr_destroy(&attr);}
   if(rc){pthread_mutex_unlock(&t->gate);se_win_error(c,8);return 0;}
  }else{
   /* Reuse only a slot whose thread finished AND whose handle was closed. */
@@ -177,7 +178,7 @@ static inline uint32_t se_thread_operation(SeCpu*c,SeThreads*t,unsigned api,uint
  else if(api==SE_THREAD_WAIT){
   uint32_t ms=(uint32_t)argument;struct timespec end;int rc=0;
   if(ms&&ms!=UINT32_MAX){if(clock_gettime(CLOCK_MONOTONIC,&end)){pthread_mutex_unlock(&t->gate);c->error=SE_TARGET;return UINT32_MAX;}end.tv_sec+=ms/1000;end.tv_nsec+=(long)(ms%1000)*1000000;if(end.tv_nsec>=1000000000){++end.tv_sec;end.tv_nsec-=1000000000;}}
-  while(!p->finished&&ms){++p->waiters;rc=ms==UINT32_MAX?pthread_cond_wait(&p->changed,&t->gate):pthread_cond_timedwait(&p->changed,&t->gate,&end);--p->waiters;if(rc==ETIMEDOUT&&!p->finished)break;if(rc&&rc!=ETIMEDOUT){c->error=SE_TARGET;break;}}
+  while(!p->finished&&ms){++p->waiters;rc=ms==UINT32_MAX?pthread_cond_wait(&p->changed,&t->gate):SE64_OS_COND_TIMEDWAIT_MONOTONIC(&p->changed,&t->gate,&end);--p->waiters;if(rc==ETIMEDOUT&&!p->finished)break;if(rc&&rc!=ETIMEDOUT){c->error=SE_TARGET;break;}}
   result=p->finished?0:258;if(p->finished&&p->fault)c->error=p->fault;
   /* A closed handle whose last waiter just left becomes reusable here. */
   se_thread_retire_locked(t,p);

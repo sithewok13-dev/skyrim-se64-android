@@ -8,6 +8,7 @@
 #ifndef SE64_MUTEX64_H
 #define SE64_MUTEX64_H
 #include "execution.h"
+#include "ios_select64.h" /* Added (iOS): Linux-only calls, one name each */
 #include "time_scale64.h"
 #define SE_MUTEX_BASE64 UINT64_C(0x7e10000000)
 enum{SE_MUTEX_MAX64=4096,SE_MUTEX_CREATE64,SE_MUTEX_WAIT64,SE_MUTEX_RELEASE64,SE_MUTEX_CLOSE64};
@@ -54,7 +55,7 @@ static inline uint64_t se_mutex_create64(SeCpu*c,SeMutexes64*t,uint64_t security
  unsigned slot;SeMutex64*p;
  if(t->count<SE_MUTEX_MAX64){
   slot=t->count;p=&t->objects[slot];pthread_condattr_t attr;int rc=pthread_condattr_init(&attr);
-  if(!rc){rc=pthread_condattr_setclock(&attr,CLOCK_MONOTONIC);if(!rc)rc=pthread_cond_init(&p->changed,&attr);pthread_condattr_destroy(&attr);}
+  if(!rc){rc=SE64_OS_CONDATTR_SETCLOCK_MONOTONIC(&attr);if(!rc)rc=pthread_cond_init(&p->changed,&attr);pthread_condattr_destroy(&attr);}
   if(rc){pthread_mutex_unlock(&t->gate);se_win_error(c,8);return 0;}
   p->gen=0;++t->count;
  }else if(t->free_count){
@@ -82,7 +83,7 @@ static inline uint32_t se_mutex_operation64(SeCpu*c,SeMutexes64*t,unsigned api,u
    if(end.tv_nsec>=1000000000){++end.tv_sec;end.tv_nsec-=1000000000;}
   }
   while(p->depth&&p->owner!=tid&&ms){
-   ++p->waiters;rc=ms==UINT32_MAX?pthread_cond_wait(&p->changed,&t->gate):pthread_cond_timedwait(&p->changed,&t->gate,&end);--p->waiters;
+   ++p->waiters;rc=ms==UINT32_MAX?pthread_cond_wait(&p->changed,&t->gate):SE64_OS_COND_TIMEDWAIT_MONOTONIC(&p->changed,&t->gate,&end);--p->waiters;
    if(rc==ETIMEDOUT&&p->depth&&p->owner!=tid)break;
    if(rc&&rc!=ETIMEDOUT){c->error=SE_TARGET;break;}
   }

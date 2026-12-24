@@ -33,6 +33,7 @@
 #ifndef SE64_DS_JOBTRACE64_H
 #define SE64_DS_JOBTRACE64_H
 #include <stdint.h>
+#include "ios_select64.h" /* Added (iOS): Linux-only calls, one name each */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -92,7 +93,7 @@ static inline int se_ds_jt_on64(void){return se_ds_jt_period64()!=0&&se_ds_jt_pe
  * child inherits the TLS pointer but gets a new tid, so the cached pointer is
  * validated against the live tid on every use only when the cache is stale. */
 static inline SeDsJobTraceRow*se_ds_jt_row64(void){
- long tid=(long)syscall(SYS_gettid);
+ long tid=(long)SE64_OS_GETTID();
  SeDsJobTraceRow*r=se_ds_jt_mine;
  if(r&&r->tid==tid)return r;
  for(unsigned i=0;i<SE_DS_JT_ROWS;++i){

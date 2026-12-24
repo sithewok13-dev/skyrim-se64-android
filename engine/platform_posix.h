@@ -5,6 +5,7 @@
 #ifndef SE64_PLATFORM_POSIX_H
 #define SE64_PLATFORM_POSIX_H
 #include <time.h>
+#include "ios_select64.h" /* Added (iOS): Linux-only calls, one name each */
 #include <unistd.h>
 #include <sys/syscall.h>
 #include "abi.h"
@@ -54,7 +55,7 @@ static inline uint64_t se_posix_counter(void *unused){
     return (uint64_t)t.tv_sec*UINT64_C(1000000000)+(uint64_t)t.tv_nsec;
 }
 static inline uint64_t se_posix_process(void *unused){(void)unused;return (uint32_t)getpid();}
-static inline uint64_t se_posix_thread(void *unused){(void)unused;return (uint32_t)syscall(SYS_gettid);}
+static inline uint64_t se_posix_thread(void *unused){(void)unused;return (uint32_t)SE64_OS_GETTID();}
 static inline SePlatform se_posix_platform(void){
     SePlatform p={NULL,se_posix_filetime,se_posix_thread,se_posix_process,se_posix_counter};return p;
 }

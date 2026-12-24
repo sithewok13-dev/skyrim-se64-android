@@ -18,8 +18,18 @@ if sys.argv[1] == '--summary':
             if m: tot[k] += int(m.group(1))
         m = re.search(r'kept \((\d+) functions\)', s)
         if m: fns_kept += int(m.group(1))
-    print('%d functions, %d cases kept (%d functions), %d inputs the PC code itself can\'t run, %d too long, %d stop in the converted code, %d differ'
-          % (tot['functions'], tot['cases kept'], fns_kept, tot["inputs the PC code itself can't run"], tot['too long'], tot['stop in the converted code'], tot['differ']))
+    line = ('%d functions, %d cases kept (%d functions), %d inputs the PC code itself can\'t run, %d too long, %d stop in the converted code, %d differ'
+            % (tot['functions'], tot['cases kept'], fns_kept, tot["inputs the PC code itself can't run"], tot['too long'], tot['stop in the converted code'], tot['differ']))
+    # The rsqrt/rcp counts: only oracles built with the switch (build_oracle.sh APPROX=1) print them.
+    ap, seen = [0, 0, 0], False
+    for p in sys.argv[2:]:
+        m = re.search(r'(\d+) kept use rsqrt/rcp \((\d+) with other bits than this CPU\), (\d+) rsqrt/rcp left out', open(p).read())
+        if m:
+            seen = True
+            ap = [a + int(b) for a, b in zip(ap, m.groups())]
+    if seen:
+        line += ', %d kept use rsqrt/rcp (%d with other bits than this CPU), %d rsqrt/rcp left out' % tuple(ap)
+    print(line)
     sys.exit(0)
 recs = []
 for p in sys.argv[2:]:

@@ -69,7 +69,11 @@ static void se_bridge_tls_key_init64(void) {
     if (!pthread_key_create(&se_bridge_tls_key64, se_bridge_tls_dtor64)) se_bridge_tls_key_ok64 = 1;
 }
 static inline __attribute__((always_inline)) uintptr_t se_bridge_self64(void) {
-#if defined(__aarch64__)
+#if defined(__APPLE__)
+    /* Added (iOS): TPIDR_EL0 is not the thread pointer on Apple (TPIDRRO_EL0 is);
+     * pthread_self() reads it */
+    return (uintptr_t)pthread_self();
+#elif defined(__aarch64__)
     return (uintptr_t)__builtin_thread_pointer();
 #elif defined(__x86_64__)
     uintptr_t t; __asm__("mov %%fs:0,%0" : "=r"(t)); return t;

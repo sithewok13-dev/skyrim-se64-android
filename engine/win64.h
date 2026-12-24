@@ -7,6 +7,7 @@
 #ifndef SE64_WIN64_H
 #define SE64_WIN64_H
 #include <pthread.h>
+#include "ios_select64.h" /* Added (iOS): Linux-only calls, one name each */
 #include <limits.h>
 #include <stdlib.h>
 #include <errno.h>
@@ -116,7 +117,7 @@ static inline int se_win_export(SeWin *w,const char *name,uint64_t address){
 static inline void se_win_error(SeCpu *c,uint32_t error){
     c->last_error=error;if(c->gs_base)se_crt_store4_fast64(c,c->gs_base+0x68,error);
 }
-static inline uint64_t se_win_tid(void){return (uint32_t)syscall(SYS_gettid);}
+static inline uint64_t se_win_tid(void){return (uint32_t)SE64_OS_GETTID();}
 /* gate held */
 static inline SeWinCs*se_win_cs_find(SeWin*w,uint64_t address){
     size_t mask=w->cs_hash_capacity-1;
@@ -224,7 +225,7 @@ static inline SeWinCv *se_win_cv(SeCpu *c,SeWin *w,uint64_t address,int create){
     for(unsigned i=0;i<w->cv_count;++i)if(w->cv[i].address==address){pthread_mutex_unlock(&w->gate);return &w->cv[i];}
     if(!create||w->cv_count==SE_WIN_MAX_OBJECTS){if(create)se_capacity_stop64(c,"condition_variables",w->cv_count,SE_WIN_MAX_OBJECTS,1);else c->error=SE_TARGET;pthread_mutex_unlock(&w->gate);return NULL;}
     SeWinCv *p=&w->cv[w->cv_count];pthread_condattr_t attr;int rc=pthread_condattr_init(&attr);
-    if(!rc){rc=pthread_condattr_setclock(&attr,CLOCK_MONOTONIC);if(!rc)rc=pthread_cond_init(&p->condition,&attr);pthread_condattr_destroy(&attr);}
+    if(!rc){rc=SE64_OS_CONDATTR_SETCLOCK_MONOTONIC(&attr);if(!rc)rc=pthread_cond_init(&p->condition,&attr);pthread_condattr_destroy(&attr);}
     if(rc){pthread_mutex_unlock(&w->gate);c->error=SE_TARGET;return NULL;}
     p->address=address;++w->cv_count;se_store(c,address,0,8);pthread_mutex_unlock(&w->gate);return p;
 }
@@ -243,7 +244,7 @@ static inline int se_win_sleep_cv(SeCpu *c,SeWin *w,uint64_t cv_address,uint64_t
     pthread_mutex_lock(&w->gate);
     if(cs->depth!=1||!pthread_equal(cs->owner,pthread_self())){--cs->inflight;pthread_mutex_unlock(&w->gate);se_win_error(c,87);return 0;}
     cs->depth=0;se_win_cs_fields(c,cs);pthread_mutex_unlock(&w->gate);
-    int rc=ms==UINT32_MAX?pthread_cond_wait(&cv->condition,&cs->mutex):pthread_cond_timedwait(&cv->condition,&cs->mutex,&t);
+    int rc=ms==UINT32_MAX?pthread_cond_wait(&cv->condition,&cs->mutex):SE64_OS_COND_TIMEDWAIT_MONOTONIC(&cv->condition,&cs->mutex,&t);
     pthread_mutex_lock(&w->gate);cs->owner=pthread_self();cs->guest_owner=(uint32_t)(w->thread_id?w->thread_id(w->context):se_win_tid());cs->depth=1;se_win_cs_fields(c,cs);--cs->inflight;pthread_mutex_unlock(&w->gate);
     if(rc==ETIMEDOUT){se_win_error(c,1460);return 0;}
     if(rc){c->error=SE_TARGET;return 0;}return 1;

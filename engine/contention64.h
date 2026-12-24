@@ -5,6 +5,7 @@
 #ifndef SE64_CONTENTION64_H
 #define SE64_CONTENTION64_H
 #include <pthread.h>
+#include "ios_select64.h" /* Added (iOS): Linux-only calls, one name each */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -65,7 +66,7 @@ static inline SeContentionRow64*se_ct_row64(void){
   if(!__atomic_compare_exchange_n(&r->tid,&empty,-1,0,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED))continue;
   if(pthread_getcpuclockid(pthread_self(),&r->clock)){__atomic_store_n(&r->tid,0,__ATOMIC_RELEASE);return NULL;}
   r->since=se_ct_now64(CLOCK_MONOTONIC);r->cpu_since=se_ct_now64(r->clock);r->phase=SE_CT_GUEST;
-  se_ct_mine64=r;__atomic_store_n(&r->tid,(long)syscall(SYS_gettid),__ATOMIC_RELEASE);return r;
+  se_ct_mine64=r;__atomic_store_n(&r->tid,(long)SE64_OS_GETTID(),__ATOMIC_RELEASE);return r;
  }
  return NULL;
 }
