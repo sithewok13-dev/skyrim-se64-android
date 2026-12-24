@@ -788,7 +788,17 @@ static inline int se_call(SeCpu *c,uint64_t target,uint64_t resume) {
     se_return_prediction_finish64(c,resume,prediction_mark);
     if(rc==SE_TAIL_PENDING&&c->return_prediction_misses!=misses)return rc;
     if(rc){c->error=rc;return rc;}
-    if(c->rip!=resume){c->error=SE_TARGET;return c->error;}
+    if(c->rip!=resume){
+        /* After a counted return-prediction miss inside the call (a RET
+         * whose hint did not match, or a transfer that flushed the hints and
+         * counted it), a later RET finds the cache empty and comes back here
+         * with rip on an outer frame's return address. That is the guest's
+         * real path, not a fault: hand it on like the miss itself so the
+         * dispatcher carries on from rip. A flush that counts no miss still
+         * ends in SE_TARGET here. */
+        if(c->return_prediction_misses!=misses)return SE_TAIL_PENDING;
+        c->error=SE_TARGET;return c->error;
+    }
     return SE_OK;
 }
 /* AOT bundles may replace this with a direct call to a known body entry. The
@@ -811,8 +821,70 @@ static inline int se_call_entry(SeCpu *c,uint64_t target,uint64_t resume,
     se_return_prediction_finish64(c,resume,prediction_mark);
     if(rc==SE_TAIL_PENDING&&c->return_prediction_misses!=misses)return rc;
     if(rc){c->error=rc;return rc;}
-    if(c->rip!=resume){c->error=SE_TARGET;return c->error;}
+    if(c->rip!=resume){
+        /* After a counted return-prediction miss inside the call (a RET
+         * whose hint did not match, or a transfer that flushed the hints and
+         * counted it), a later RET finds the cache empty and comes back here
+         * with rip on an outer frame's return address. That is the guest's
+         * real path, not a fault: hand it on like the miss itself so the
+         * dispatcher carries on from rip. A flush that counts no miss still
+         * ends in SE_TARGET here. */
+        if(c->return_prediction_misses!=misses)return SE_TAIL_PENDING;
+        c->error=SE_TARGET;return c->error;
+    }
     return SE_OK;
+}
+/* The return addresses host code pushes when it calls into the guest (the
+ * "sentinels" of se_host_call64). They are never guest code: a dispatcher
+ * that is handed one after a return-prediction miss must stop and pass the
+ * miss up to the host frame that owns it, instead of dispatching it.
+ *   0x7002000000        SE_CRT_RESUME (crt.h: CRT, WinHTTP, XAudio callbacks)
+ *   0xfffffffffffffff1  exception funclets (eh_glue64.h, cxx_eh64.h)
+ *   0x700f00c001        SE64_COOP_CALL_SENTINEL_RIP (coop hooks, SKSE)
+ *   0x700f00d101        SE64_COOP_DLG_SENTINEL_RIP (coop dialogue hooks)
+ *   0x7f410001c0        the msvcp140 return marker (msvcp140_64.h)
+ * A header that adds a sentinel must add it here (crt.h, msvcp140_64.h and
+ * the two coop headers check theirs with a _Static_assert). */
+#define SE_HOST_RETURN_MARKER_EXACT64(x) ((x)==UINT64_C(0x7002000000)||(x)==UINT64_C(0xfffffffffffffff1)|| \
+    (x)==UINT64_C(0x700f00c001)||(x)==UINT64_C(0x700f00d101)||(x)==UINT64_C(0x7f410001c0))
+__attribute__((cold,noinline,unused))
+static int se_host_return_marker_slow64(uint64_t x){return SE_HOST_RETURN_MARKER_EXACT64(x);}
+/* The same test for code that runs it often (tail loops, once per dispatch
+ * entry): every marker but the funclets' lies in 0x70_0000_0000 to
+ * 0x7f_ffff_ffff, so a cheap inline test of that range comes first and the
+ * exact one runs out of line (synthetic thunks in the range are still
+ * dispatched). Not a constant expression: _Static_assert uses the EXACT one.
+ * The JIT keeps a copy of the list (jit/src/cpu.rs se_host_return_marker). */
+#define SE_HOST_RETURN_MARKER64(x) (__builtin_expect(((uint64_t)(x)>>36)==7,0)? \
+    se_host_return_marker_slow64((uint64_t)(x)):(uint64_t)(x)==UINT64_C(0xfffffffffffffff1))
+/* A call from host code into the guest (a CRT or WinHTTP callback, an
+ * exception funclet, a hook) must not come back until the guest has returned
+ * to the host's sentinel. When the return-prediction cache overflows (deep
+ * recursion: it holds SE_RETURN_PREDICTION_CAP64 entries) or misses inside
+ * the call, se_call hands back SE_TAIL_PENDING with rip on the guest address
+ * the missed RET went to, and once the cache is empty a later RET comes back
+ * as SE_OK with rip on the next guest return address. Keep dispatching from
+ * rip, as the outermost dispatcher loop does, until rip is the sentinel.
+ * A dispatcher with a tail loop (the generated driver's) runs the outer
+ * frames itself and stops when rip reaches a host sentinel
+ * (SE_HOST_RETURN_MARKER64), so the miss arrives here with rip on it.
+ * Without a miss this is exactly se_call. */
+static inline int se_host_call64(SeCpu *c,uint64_t target,uint64_t sentinel) {
+    uint64_t sp=c->r[4]; /* the RET to the sentinel leaves RSP here again */
+    int rc=se_call(c,target,sentinel);
+    while(!c->error&&c->rip!=sentinel&&(rc==SE_TAIL_PENDING||rc==SE_OK)){
+        /* the guest returned past this host call to another one's sentinel */
+        if(SE_HOST_RETURN_MARKER64(c->rip)){c->error=SE_TARGET;return c->error;}
+        if(c->call_depth>=c->call_limit){c->error=SE_STEPS;return c->error;}
+        ++c->call_depth;rc=c->dispatch(c,c->rip);--c->call_depth;
+    }
+    if(c->error)return c->error;
+    /* Sentinels are shared (every CRT callback uses SE_CRT_RESUME): the same
+     * value at another stack level is an outer host call's, not this one's. */
+    if(c->rip==sentinel&&c->r[4]!=sp){c->error=SE_TARGET;return c->error;}
+    if(rc==SE_TAIL_PENDING)rc=SE_OK; /* the RET to the sentinel itself missed */
+    if(rc)c->error=rc;
+    return rc;
 }
 static inline int se_call_static(SeCpu *c,uint64_t target,uint64_t resume) {
     return se_call(c,target,resume);

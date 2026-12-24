@@ -147,6 +147,9 @@ static inline int se_eh_transfer64(SeCpu*c){
     if(se_eh_catch64&&se_eh_catch64->cpu==c)
         longjmp(se_eh_catch64->jump,se_eh_inside_catch64(se_eh_catch64,&se_eh_destination64)?2:3);
     if(se_eh_boundary64&&se_eh_boundary64->cpu==c)longjmp(se_eh_boundary64->jump,1);
+    /* Counted as a miss (as se_longjmp_import64 does), so an se_call around
+     * this transfer hands rip on to its dispatcher (runtime.h). */
+    ++c->return_prediction_misses;
     return SE_OK; /* direct contract callers inspect the transferred context */
 }
 static __thread unsigned se_eh_filter_depth64;
@@ -182,12 +185,15 @@ static inline int se_eh_guest_call64(SeCpu *c,uint64_t target,uint64_t first,
     uint64_t callsp=(c->r[4]-0x20)&~UINT64_C(15);
     if(!se_ptr(c,callsp-8,0x28,1))return c->error;
     c->r[4]=callsp;c->r[1]=first;c->r[2]=establisher;
-    int rc=se_call(c,target,UINT64_C(0xfffffffffffffff1)); /* sentinel return */
+    int rc=se_host_call64(c,target,UINT64_C(0xfffffffffffffff1)); /* runs until the sentinel return */
     uint64_t result=c->r[0];
+    /* A real return pops the sentinel and leaves RSP where the call started;
+     * anything else came back with a broken stack, so its RAX is not used. */
+    if(!rc&&c->r[4]!=callsp)rc=c->error=SE_TARGET;
     memcpy(c->r,regs,sizeof regs);memcpy(c->xmm,xmm,sizeof xmm);
     c->rip=rip;c->flags=flags;c->defined_flags=defined;c->mxcsr=mxcsr;
     c->last_error=last_error;
-    if(rc)return rc; /* se_call restored the caller RSP itself */
+    if(rc)return rc;
     if(rax)*rax=result;
     return SE_OK;
 }
@@ -330,7 +336,8 @@ static inline int se_eh_run_catch64(SeCpu*c,SeEhState64*eh,const SeCxxAction64*a
         break;
     case 2: rc=SE_OK;
         c->call_depth=active->depth+1;
-        do{rc=c->dispatch(c,c->rip);}while(!rc&&!c->error&&c->rip!=UINT64_C(0xfffffffffffffff1));
+        do{rc=c->dispatch(c,c->rip);}while((!rc||rc==SE_TAIL_PENDING)&&!c->error&&c->rip!=UINT64_C(0xfffffffffffffff1));
+        if(rc==SE_TAIL_PENDING&&!c->error)rc=SE_OK; /* a return-prediction miss is not a failure */
         *rax=c->r[0];se_eh_restore_call64(c,&active->saved);
         break;
     default: rc=se_eh_guest_call64(c,a->target,a->object,a->frame,rax);break;
@@ -361,7 +368,8 @@ static inline int se_eh_cleanup_call64(SeCpu*c,uint64_t target,uint64_t first,
         break;
     case 2:
         c->call_depth=active->saved.call_depth+1;
-        do{rc=c->dispatch(c,c->rip);}while(!rc&&!c->error&&c->rip!=UINT64_C(0xfffffffffffffff1));
+        do{rc=c->dispatch(c,c->rip);}while((!rc||rc==SE_TAIL_PENDING)&&!c->error&&c->rip!=UINT64_C(0xfffffffffffffff1));
+        if(rc==SE_TAIL_PENDING&&!c->error)rc=SE_OK; /* a return-prediction miss is not a failure */
         if(rax)*rax=c->r[0];se_eh_restore_call64(c,&active->saved);
         break;
     default:rc=se_eh_guest_call64(c,target,first,frame,rax);break;

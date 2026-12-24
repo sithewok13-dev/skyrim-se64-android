@@ -15,8 +15,39 @@
 #include <sys/mman.h>
 #include <pthread.h>
 #include <limits.h>
+#include <unistd.h>
 #include "win64.h"
 #include "heap64.h"
+/* The guest always sees 4 KiB pages (commit/decommit round to 4 KiB, as on
+ * Windows). The host's mprotect/madvise need the host's own page size, which
+ * is 16 KiB on some ARM64 kernels (Apple, some Android), so the native calls
+ * are rounded to it: out when committing (a host page holding any committed
+ * guest page is readable and writable), in when decommitting (a host page is
+ * only discarded when no committed guest page is left in it; the guest pages
+ * decommitted in a host page that stays are zeroed instead). Guest views only
+ * cover committed spans, so the extra bytes are never guest-visible, and
+ * every byte outside a committed span stays zero. With 4 KiB host pages this
+ * is exactly the previous behaviour. */
+static inline uint64_t se_vm_host_page64(void){
+    static uint64_t cached;
+    uint64_t page=__atomic_load_n(&cached,__ATOMIC_RELAXED);
+    if(!page){
+        long host=sysconf(_SC_PAGESIZE);
+        page=(host>4096&&host<=65536&&!(host&(host-1)))?(uint64_t)host:4096;
+        __atomic_store_n(&cached,page,__ATOMIC_RELAXED);
+    }
+    return page;
+}
+/* How decommit drops host pages: mprotect + MADV_DONTNEED (Linux, Android,
+ * which read back zeros), or a fresh mapping over them (Darwin, where
+ * MADV_DONTNEED may keep the old contents). */
+#ifndef SE_VM_DISCARD_BY_REMAP
+#ifdef __APPLE__
+#define SE_VM_DISCARD_BY_REMAP 1
+#else
+#define SE_VM_DISCARD_BY_REMAP 0
+#endif
+#endif
 /* Initial allocation hints, not limits on valid guest reservations/spans. */
 enum {SE_VM_MAX=2048,SE_VM_SPANS=64};
 typedef struct {uint64_t offset,size;} SeVmSpan;
@@ -138,7 +169,8 @@ static inline uint64_t se_vm_commit_unlocked(SeCpu *c,SeVm *v,uint64_t address,u
         SeHeap *h=v->space;
         pthread_rwlock_wrlock(&h->regions_gate);
         if(h->count-r->span_count+count>SE_HEAP_REGIONS){size_t used=h->count;se_regions_unlock64(&h->regions_gate);free(merged);return se_capacity_stop64(c,"guest_regions",used,SE_HEAP_REGIONS,count-r->span_count);}
-        if(mprotect((uint8_t*)r->native+begin,(size_t)(end-begin),PROT_READ|PROT_WRITE)){se_regions_unlock64(&h->regions_gate);free(merged);return se_vm_failure(c,8);}
+        uint64_t host_page=se_vm_host_page64(),native_begin=begin&~(host_page-1),native_end=(end+host_page-1)&~(host_page-1);
+        if(mprotect((uint8_t*)r->native+native_begin,(size_t)(native_end-native_begin),PROT_READ|PROT_WRITE)){se_regions_unlock64(&h->regions_gate);free(merged);return se_vm_failure(c,8);}
         /* Registry users hold the same execution turn. Replace only this
          * reservation's borrowed views; heap allocations/other VMs survive. */
         for(size_t j=h->base_count;j<h->count;){
@@ -163,9 +195,16 @@ static inline uint64_t se_vm_commit(SeCpu *c,SeVm *v,uint64_t address,uint64_t s
  * pointing at inaccessible pages. Inability to restore a known-owned mapping
  * is an unrecoverable host VM failure; stop rather than expose unsafe views. */
 static inline void se_vm_restore_access(SeVmReservation*r){
+    uint64_t host_page=se_vm_host_page64();
     for(unsigned j=0;j<r->span_count;++j){SeVmSpan s=r->spans[j];
-        if(mprotect((uint8_t*)r->native+s.offset,(size_t)s.size,PROT_READ|PROT_WRITE))abort();
+        uint64_t lo=s.offset&~(host_page-1),hi=(s.offset+s.size+host_page-1)&~(host_page-1);
+        if(mprotect((uint8_t*)r->native+lo,(size_t)(hi-lo),PROT_READ|PROT_WRITE))abort();
     }
+}
+/* Does any span touch [lo,hi)? */
+static inline int se_vm_spans_touch64(const SeVmSpan*spans,unsigned count,uint64_t lo,uint64_t hi){
+    for(unsigned j=0;j<count;++j)if(spans[j].offset<hi&&spans[j].offset+spans[j].size>lo)return 1;
+    return 0;
 }
 static inline int se_vm_decommit_unlocked(SeCpu *c,SeVm *v,uint64_t address,uint64_t size,uint32_t flags){
     if(flags!=0x4000){c->error=SE_TARGET;return 0;}
@@ -206,12 +245,37 @@ static inline int se_vm_decommit_unlocked(SeCpu *c,SeVm *v,uint64_t address,uint
         /* Publish holes only after host protection/discard succeeded. Restore
          * the old access model if either syscall fails. No Windows oracle for
          * partial native discard under exceptional kernel failure is claimed. */
-        if(mprotect((uint8_t*)r->native+begin,(size_t)(end-begin),PROT_NONE)){
-            se_regions_unlock64(&h->regions_gate);free(kept);se_vm_restore_access(r);return (int)se_vm_failure(c,8);
+        /* Kept spans lie outside [begin,end), so only the host pages that
+         * straddle begin or end can still hold a committed guest page: those
+         * stay accessible and the decommitted part of them is zeroed. The
+         * zeroing waits until the discard below has succeeded, so a failed
+         * decommit leaves every byte as it was. */
+        uint64_t host_page=se_vm_host_page64(),native_begin=begin&~(host_page-1),native_end=(end+host_page-1)&~(host_page-1);
+        uint64_t zero_lo[2]={0,0},zero_hi[2]={0,0};
+        if(se_vm_spans_touch64(kept,count,native_begin,native_begin+host_page)){
+            zero_lo[0]=begin;zero_hi[0]=end<native_begin+host_page?end:native_begin+host_page;native_begin+=host_page;
         }
-        if(madvise((uint8_t*)r->native+begin,(size_t)(end-begin),MADV_DONTNEED)){
-            se_regions_unlock64(&h->regions_gate);free(kept);se_vm_restore_access(r);return (int)se_vm_failure(c,8);
+        if(native_end>native_begin&&se_vm_spans_touch64(kept,count,native_end-host_page,native_end)){
+            zero_lo[1]=begin>native_end-host_page?begin:native_end-host_page;zero_hi[1]=end;native_end-=host_page;
         }
+        if(native_end>native_begin){
+            uint8_t*discard=(uint8_t*)r->native+native_begin;size_t discard_size=(size_t)(native_end-native_begin);
+#if SE_VM_DISCARD_BY_REMAP
+            /* Darwin's MADV_DONTNEED keeps the old contents of anonymous
+             * memory; a fresh inaccessible mapping over the range drops them. */
+            if(mmap(discard,discard_size,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED,-1,0)==MAP_FAILED){
+                se_regions_unlock64(&h->regions_gate);free(kept);se_vm_restore_access(r);return (int)se_vm_failure(c,8);
+            }
+#else
+            if(mprotect(discard,discard_size,PROT_NONE)){
+                se_regions_unlock64(&h->regions_gate);free(kept);se_vm_restore_access(r);return (int)se_vm_failure(c,8);
+            }
+            if(madvise(discard,discard_size,MADV_DONTNEED)){
+                se_regions_unlock64(&h->regions_gate);free(kept);se_vm_restore_access(r);return (int)se_vm_failure(c,8);
+            }
+#endif
+        }
+        for(unsigned z=0;z<2;++z)if(zero_hi[z]>zero_lo[z])memset((uint8_t*)r->native+zero_lo[z],0,(size_t)(zero_hi[z]-zero_lo[z]));
         for(size_t j=h->base_count;j<h->count;){
             if(!h->owned[j]&&h->regions[j].base>=r->base&&h->regions[j].base-r->base<r->size){
                 --h->count;h->regions[j]=h->regions[h->count];h->owned[j]=h->owned[h->count];

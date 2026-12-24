@@ -806,7 +806,7 @@ static inline int se64_oar_call_f32_64(
     c->r[1] = arg0;
     c->r[2] = arg1;
     se_return_prediction_clear64(c);
-    int rc = se_call(c, fn_va, SE64_COOP_CALL_SENTINEL_RIP);
+    int rc = se_host_call64(c, fn_va, SE64_COOP_CALL_SENTINEL_RIP);
     float ret_f = 0.0f;
     memcpy(&ret_f, c->xmm[0], 4u);
 

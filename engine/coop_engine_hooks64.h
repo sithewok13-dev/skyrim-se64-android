@@ -620,7 +620,8 @@ static inline int se64_coop_guest_call_with_scratch64(
 
     /* Isolate return prediction stack so nested guest RET cleanly returns on sentinel RIP. */
     se_return_prediction_clear64(c);
-    int rc = se_call(c, call->va, SE64_COOP_CALL_SENTINEL_RIP);
+    _Static_assert(SE_HOST_RETURN_MARKER_EXACT64(SE64_COOP_CALL_SENTINEL_RIP), "a host call sentinel must be listed in runtime.h");
+    int rc = se_host_call64(c, call->va, SE64_COOP_CALL_SENTINEL_RIP);
     uint64_t ret_rax = c->r[0];
 
     /* Restore all caller architectural state unconditionally. */

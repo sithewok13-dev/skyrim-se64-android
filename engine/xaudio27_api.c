@@ -590,7 +590,7 @@ static int guest_call64(SeCpu*c,SeXAudio27*p,SeXAudioScratch64*s,uint64_t target
  c->r[4]=s->base-8;for(unsigned i=0;i<n;i++){if(i<4)c->r[reg[i]]=a[i];else se_store(c,c->r[4]+32+(uint64_t)(i-4)*8,a[i],8);}
  if(c->error)return c->error;
  SeXAudioCallbackScope64 scope;callback_begin64(p,&scope);if(p->native_mix)pthread_mutex_unlock(&p->audio_lock);
- int rc=se_call(c,target,SE_CRT_RESUME);
+ int rc=se_host_call64(c,target,SE_CRT_RESUME);
  if(p->native_mix)pthread_mutex_lock(&p->audio_lock);callback_end64(p,&scope);
  if(rc)return c->error;if(c->r[4]!=s->base-8)return stop(c);
  uint64_t result=c->r[0],steps=c->steps;SeRegion*regions=c->regions;size_t count=c->region_count;
@@ -1351,7 +1351,7 @@ static int callback_call64(SeCpu*c,uint64_t object,uint64_t fn,uint64_t value){
  uint8_t*frame=se_ptr(c,frame_low,frame_bytes,1);if(!frame)return c->error;
  uint8_t bytes[0x58];memcpy(bytes,frame,frame_bytes);SeCpu before=*c;
  c->r[1]=object;c->r[2]=value;c->r[4]=call_sp;
- if(se_call(c,fn,SE_CRT_RESUME))return c->error;
+ if(se_host_call64(c,fn,SE_CRT_RESUME))return c->error;
  if(c->r[4]!=call_sp)return c->error=SE_TARGET;
  uint64_t steps=c->steps;SeRegion*regions=c->regions;size_t count=c->region_count;
  *c=before;c->steps=steps;c->regions=regions;c->region_count=count;

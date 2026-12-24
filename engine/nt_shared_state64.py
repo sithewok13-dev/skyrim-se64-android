@@ -17,7 +17,7 @@ PROTECTION = {
     # state: (current, needed, risk, audit)
     "child_registry":        ("gate in struct (registry64.h:28)", "keep", "lost/duplicated keys, torn handles if gate dropped", "A: FIXED on master"),
     "heap":                  ("gate in struct (heap64.h:60); _Thread_local in driver", "keep gate for shared tables; TLS instances need none", "heap corruption", "A: FIXED on master"),
-    "vm":                    ("gate (vm64.h:36); lock order VM->heap", "keep", "overlapping reservations, torn span table", "A: FIXED on master"),
+    "vm":                    ("gate (vm64.h se_vm_setup); lock order VM->heap", "keep", "overlapping reservations, torn span table", "A: FIXED on master"),
     "se_crt_atexit_gate":    ("process mutex (crt.h:94)", "keep; never hold across guest atexit callback", "lost exit handlers", "A: FIXED on master"),
     "child_input":           ("consumer atomics (input_state64.h)", "producer must __atomic_store (root patch)", "lost key edges, torn cursor", "A: FIXED consumer on master; producer = D"),
     "guest_threads":         ("own gate + condvars (threads.h:66)", "keep; route direct field writes through public helpers (D)", "torn slot table", "B (+D field writes)"),
@@ -144,7 +144,7 @@ EXTRA = {
     "platform_system_outputs": ("diagnostic trace (driver:857)", "atomic or drop", "lost counts", "D: diagnostics"),
     "child_process_vm": ("alias of gated SeVm", "keep vm gate", "see vm", "A: FIXED on master (vm gate)"),
     "guest_execution": ("the turn machinery", "phase 5 removes", "P0", "D: turn machinery"),
-    "child_stack32_vm": ("gated SeVm instance (vm64.h:36)", "keep", "see vm", "A: FIXED on master"),
+    "child_stack32_vm": ("gated SeVm instance (vm64.h se_vm_setup)", "keep", "see vm", "A: FIXED on master"),
     "child_frontier_parks": ("frontier_park64.h own gate", "keep", "torn park state", "B"),
     "main_continuation_active": ("main-thread profile flag", "main-thread confinement", "P0-ish", "D"),
     "child_importcensus_ready64": ("lazy (driver:3213)", "init at arm", "init race", "new: lazy-init"),
@@ -191,7 +191,7 @@ EXTRA = {
     "child_apcs_error64": ("none (turn only)", "gate with APC registry", "lost APC errors", "D/new: ungated driver registry"),
     "child_apcs_once64": ("pthread_once (driver:381)", "keep", "none", "C"),
     "child_rand_seeded64": ("seed-once flag", "arm-init", "double seed", "new: lazy-init"),
-    "vm": ("gate (vm64.h:36); lock order VM->heap", "keep", "overlapping reservations", "A: FIXED on master"),
+    "vm": ("gate (vm64.h se_vm_setup); lock order VM->heap", "keep", "overlapping reservations", "A: FIXED on master"),
 }
 DIAG_RE = re.compile(r"^native_.+|_calls$|_count$|_count_unrecorded$|_logged$|_lowers$|_searches$|"
                      r"_splits$|_tokens$|_compares$|_queries$|_trace$|platform_times$|platform_queries$|"

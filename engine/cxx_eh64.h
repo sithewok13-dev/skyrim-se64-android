@@ -38,8 +38,9 @@ static inline int se_cxx_call_funclet64(SeCpu*c,uint64_t target,uint64_t first,
     uint8_t xmm[16][16];uint32_t mxcsr=c->mxcsr;
     memcpy(regs,c->r,sizeof regs);memcpy(xmm,c->xmm,sizeof xmm);
     c->r[1]=first;c->r[2]=establisher;
-    int rc=se_call(c,target,UINT64_C(0xfffffffffffffff1));
-    /* se_call validates the sentinel return and restores RSP itself. */
+    int rc=se_host_call64(c,target,UINT64_C(0xfffffffffffffff1));
+    /* A real return pops the sentinel and leaves RSP where the call started. */
+    if(!rc&&c->r[4]!=regs[4])rc=SE_TARGET;
     memcpy(c->r,regs,sizeof regs);memcpy(c->xmm,xmm,sizeof xmm);
     c->rip=rip;c->flags=flags;c->defined_flags=defined;c->mxcsr=mxcsr;
     if(rc)return c->error=rc;

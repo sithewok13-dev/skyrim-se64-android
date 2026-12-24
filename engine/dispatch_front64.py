@@ -72,10 +72,10 @@ DEFINE = '#define SE64_DISPATCH_FRONT64 1 /* SE64_DISPATCH_FRONT64 build option 
 INNER_HEAD = 'static int child_eh_dispatch_inner64(SeCpu *c,uint64_t target){\n'
 ROUTE_MARKS = ('\n /* postprefix swap:', 'switch(target){')
 TAIL_OLD = ('    {static __thread int tail_inner;if(!tail_inner){int tail_rc;do{tail_inner=1;'
-            'tail_rc=dispatch(c,target);tail_inner=0;target=c->rip;}while(tail_rc==SE_TAIL_PENDING);'
+            'tail_rc=dispatch(c,target);tail_inner=0;target=c->rip;}while(tail_rc==SE_TAIL_PENDING&&!SE_HOST_RETURN_MARKER64(target));'
             'return tail_rc;}tail_inner=0;}')
 TAIL_NEW = ('    {if(!child_tail_inner64){int tail_rc;do{child_tail_inner64=1;'
-            'tail_rc=dispatch(c,target);child_tail_inner64=0;target=c->rip;}while(tail_rc==SE_TAIL_PENDING);'
+            'tail_rc=dispatch(c,target);child_tail_inner64=0;target=c->rip;}while(tail_rc==SE_TAIL_PENDING&&!SE_HOST_RETURN_MARKER64(target));'
             'return tail_rc;}child_tail_inner64=0;}')
 
 # Every statement of child_eh_dispatch_inner64 in front of the routes, audited
@@ -108,7 +108,7 @@ PRE_ROUTE_WHY = (
 # sha256 (first 32 hex) of the exact audited lines, same order as PRE_ROUTE_WHY.
 PRE_ROUTE_SHA = (
     '7dd07dfea5362efe58fd10d93ea30314',  # exit pending
-    '4112c8ec7ad423771682f8ce4582c8e6',  # tail-pending loop
+    '3527b6298938078cab6c6284f0811fd4',  # tail-pending loop (stops at a host call's sentinel)
     '102233e09540b26587aeb01365491de2',  # time query point
     'b9b35ce1f66510c09507cf4704540597',  # script observe
     '995edab54eedc48978287015c51622e7',  # audio worker target, perf count, mixer poll
@@ -303,6 +303,7 @@ static int se64_front_serve64(SeCpu*c,uint64_t original,SeBodyEntry64 entry,uint
   }
   if(r2!=SE_TAIL_PENDING)break;
   target=c->rip;
+  if(SE_HOST_RETURN_MARKER64(target))break; /* a host call's sentinel: its owner takes the miss */
   unsigned why;
   if(se64_front_ready64(c,target,&entry,&kind,&why))SE64_FRONT_COUNT64(cont_hits);
   else{entry=NULL;SE64_FRONT_COUNT64(cont_slow);}

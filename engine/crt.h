@@ -26,6 +26,7 @@ enum {CRT_APP=0,CRT_FMODE=4,CRT_COMMODE=8,CRT_ERRNO=12,CRT_LOCALE=16,CRT_ARGC=20
       CRT_ARGV=24,CRT_ENV=32,CRT_NEW_MODE=40,CRT_MATHERR=48,CRT_EXITS=56,CRT_EXITV=64,CRT_EXIT_MAX=16384,
       CRT_ARGC_INPUT=0x20040,CRT_ARGV_INPUT=0x20048,CRT_ENV_INPUT=0x20050,CRT_POOL=0x20100};
 #define SE_CRT_RESUME UINT64_C(0x7002000000)
+_Static_assert(SE_HOST_RETURN_MARKER_EXACT64(SE_CRT_RESUME),"a host call sentinel must be listed in runtime.h");
 /* round21:se64-vb-threads: the UCRT atexit/onexit table (CRT_EXITS counter +
  * CRT_EXITV vector in the process CRT pool) is process state; registration
  * and the LIFO exit walk both take this gate so parallel guest threads cannot
@@ -76,7 +77,7 @@ static inline int se_crt_callback(SeCpu *c,uint64_t target){
     uint64_t saved=c->r[4];if(saved<40||((saved&15)!=8))return c->error=SE_ALIGNMENT;
     if(!se_ptr(c,saved-48,48,1))return c->error;
     c->r[4]-=40;
-    if(se_call(c,target,SE_CRT_RESUME))return c->error;
+    if(se_host_call64(c,target,SE_CRT_RESUME))return c->error;
     if(c->r[4]!=saved-40)return c->error=SE_TARGET;
     c->r[4]=saved;return SE_OK;
 }

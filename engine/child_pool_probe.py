@@ -2707,9 +2707,11 @@ static int child_folder_local(SeCpu*c){
     source = replace_once(source, 'switch(target){', 'if(se_istream_is_thunk64(target))return child_istream_call(c,target);\nswitch(target){')
     # Tail trampoline: the first dispatch level of each nesting loops on SE_TAIL_PENDING (rip already set);
     # the thread-local flag is consumed by the immediate inner call, so nested se_call levels loop again.
+    # A host call's sentinel (SE_HOST_RETURN_MARKER64, runtime.h) is never dispatched: after a
+    # return-prediction miss the pending status goes back up to the host frame that owns it.
     # perfstats64.h: one racy counter add per real dispatch() entry (the tail
     # wrapper loop re-enters here, so each SE_TAIL_PENDING retry counts once).
-    source = replace_once(source, 'static int dispatch(SeCpu *c,uint64_t target){\n    SePlatform p={c,', 'static int dispatch_impl(SeCpu *c,uint64_t target){\n    if(se_process_exit_pending64(&child_crt_exit))return c->error=SE_PROCESS_EXIT; /* all guest threads stop at their next dispatch */\n    {static __thread int tail_inner;if(!tail_inner){int tail_rc;do{tail_inner=1;tail_rc=dispatch(c,target);tail_inner=0;target=c->rip;}while(tail_rc==SE_TAIL_PENDING);return tail_rc;}tail_inner=0;}\n    se64_perf_dispatch64(target);\n    SePlatform p={c,')
+    source = replace_once(source, 'static int dispatch(SeCpu *c,uint64_t target){\n    SePlatform p={c,', 'static int dispatch_impl(SeCpu *c,uint64_t target){\n    if(se_process_exit_pending64(&child_crt_exit))return c->error=SE_PROCESS_EXIT; /* all guest threads stop at their next dispatch */\n    {static __thread int tail_inner;if(!tail_inner){int tail_rc;do{tail_inner=1;tail_rc=dispatch(c,target);tail_inner=0;target=c->rip;}while(tail_rc==SE_TAIL_PENDING&&!SE_HOST_RETURN_MARKER64(target));return tail_rc;}tail_inner=0;}\n    se64_perf_dispatch64(target);\n    SePlatform p={c,')
     # Parallel mode only: synthetic BIL import thunks take the process gate around their full provider dispatch.
     # perfstats64.h SE64_PERF_TIMING=1: the outermost dispatch() of each host
     # thread is one timing frame (guest threads are host threads here), so the

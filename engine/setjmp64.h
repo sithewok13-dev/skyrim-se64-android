@@ -61,7 +61,9 @@ static inline int se_longjmp_import64(SeCpu*c){
  uint8_t xmma[10][16];
  for(unsigned i=0;i<10;++i)se_vload(c,env+SE_JMPBUF64_XMM+16*i,xmma[i],16);
  if(c->error)return c->error;
- se_return_prediction_clear64(c); /* non-local transfer invalidates host hints */
+ /* A non-local transfer invalidates host hints. Count it as a miss, so the
+  * se_call around this import hands rip on to its dispatcher (runtime.h). */
+ se_return_prediction_clear64(c);++c->return_prediction_misses;
  for(unsigned i=0;i<SE_JMPBUF64_GPRS;++i)c->r[se_jmpbuf64_gpr[i]]=gprs[i];
  for(unsigned i=0;i<10;++i)memcpy(c->xmm[6+i],xmma[i],16);
  c->mxcsr=mxcsr;c->rip=rip;

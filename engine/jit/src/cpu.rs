@@ -11,6 +11,19 @@ pub const SE_ALIGNMENT: i32 = 4;
 pub const SE_TRAP: i32 = 5;
 pub const SE_TAIL_PENDING: i32 = 257;
 
+/// The return addresses host code pushes when it calls into the guest: the same five as
+/// `SE_HOST_RETURN_MARKER64` in `engine/runtime.h` (keep the two lists the same). A call
+/// helper's tail loop must not dispatch one: after a return-prediction miss the pending
+/// status goes up to the host frame that owns it (`se_host_call64`).
+#[inline(always)]
+pub fn se_host_return_marker(x: u64) -> bool {
+    if (x >> 36) == 7 {
+        x == 0x70_0200_0000 || x == 0x70_0f00_c001 || x == 0x70_0f00_d101 || x == 0x7f_4100_01c0
+    } else {
+        x == 0xffff_ffff_ffff_fff1
+    }
+}
+
 pub const FLAG_CF: u64 = 1;
 pub const FLAG_PF: u64 = 4;
 pub const FLAG_AF: u64 = 16;

@@ -346,12 +346,8 @@ static int se64_bridge_tf_pacer64(uint32_t sync_interval, int vsync_on) {
         uint64_t until = sync_interval ? (next_vsync += vsync_period) : t;
         if (until > t) {
             struct timespec wait = {(time_t)(until / 1000000000u), (long)(until % 1000000000u)};
-#if defined(__APPLE__)
-            /* Added (iOS): the call returns the error number itself */
+            /* It returns the error number itself, never -1 with errno. */
             while (SE64_OS_CLOCK_NANOSLEEP(CLOCK_MONOTONIC, TIMER_ABSTIME, &wait, NULL) == EINTR) {}
-#else
-            while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &wait, NULL) == -1 && errno == EINTR) {}
-#endif
         }
         return 0;
     }
@@ -388,12 +384,8 @@ static int se64_bridge_tf_pacer64(uint32_t sync_interval, int vsync_on) {
         uint64_t until = se64_present_cap_deadline64(&present_cap, t);
         if (until > t) {
             struct timespec wait = {(time_t)(until / 1000000000u), (long)(until % 1000000000u)};
-#if defined(__APPLE__)
-            /* Added (iOS): the call returns the error number itself */
+            /* It returns the error number itself, never -1 with errno. */
             while (SE64_OS_CLOCK_NANOSLEEP(CLOCK_MONOTONIC, TIMER_ABSTIME, &wait, NULL) == EINTR) {}
-#else
-            while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &wait, NULL) == -1 && errno == EINTR) {}
-#endif
         }
         if (present_cap.frames % 600u == 0)
             fprintf(stderr, "se64 present_cap frames=%llu waits=%llu late_kept=%llu resyncs=%llu\n",
@@ -420,12 +412,8 @@ static int se64_bridge_tf_pacer64(uint32_t sync_interval, int vsync_on) {
     uint64_t until = present_prev_end + (uint64_t)present_min_ms * 1000000u;
     if (until > t) {
         struct timespec wait = {(time_t)(until / 1000000000u), (long)(until % 1000000000u)};
-#if defined(__APPLE__)
-        /* Added (iOS): the call returns the error number itself */
+        /* It returns the error number itself, never -1 with errno. */
         while (SE64_OS_CLOCK_NANOSLEEP(CLOCK_MONOTONIC, TIMER_ABSTIME, &wait, NULL) == EINTR) {}
-#else
-        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &wait, NULL) == -1 && errno == EINTR) {}
-#endif
         clock_gettime(CLOCK_MONOTONIC, &now);
         t = (uint64_t)now.tv_sec * 1000000000u + (uint64_t)now.tv_nsec;
     }

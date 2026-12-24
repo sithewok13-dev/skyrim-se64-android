@@ -63,7 +63,10 @@ static int vm_dispatch(SeCpu*c,uint64_t target){
 static int vm_call(SeOriginalReverb64*v,uint64_t target,const uint64_t*a,unsigned n,uint64_t*result){
  SeCpu*c=&v->cpu;if(c->error)return c->error;c->steps=0;c->step_limit=UINT64_C(100000000);c->call_depth=0;c->call_limit=256;c->r[4]=VM_STACK+0x7ff8;se_store(c,c->r[4],VM_RET,8);c->rip=target;c->flags=2;c->mxcsr=0x1f80;c->defined_flags=ARITH;
  static const unsigned registers[]={1,2,8,9};for(unsigned i=0;i<n;i++)if(i<4)c->r[registers[i]]=a[i];else se_store(c,c->r[4]+0x28+(i-4)*8,a[i],8);
- int rc=c->error?c->error:vm_dispatch(c,target);while(rc==SE_TAIL_PENDING)rc=vm_dispatch(c,c->rip);
+ int rc=c->error?c->error:vm_dispatch(c,target);
+ /* run until the guest returns to VM_RET: after a return-prediction miss a body can also come back with SE_OK and rip on a guest return address */
+ while(!c->error&&c->rip!=VM_RET&&(rc==SE_TAIL_PENDING||rc==SE_OK))rc=vm_dispatch(c,c->rip);
+ if(rc==SE_TAIL_PENDING&&!c->error)rc=SE_OK; /* the RET to VM_RET itself missed */
  if(rc){fprintf(stderr,"original_reverb_stop target=0x%llx rip=0x%llx status=%d\n",(unsigned long long)target,(unsigned long long)c->rip,rc);return rc;}if(c->rip!=VM_RET||c->r[4]!=VM_STACK+0x8000)return c->error=SE_TARGET;if(result)*result=c->r[0];return SE_OK;
 }
 static int vm_method(SeOriginalReverb64*v,uint64_t object,unsigned method,const uint64_t*args,unsigned n,uint64_t*result){

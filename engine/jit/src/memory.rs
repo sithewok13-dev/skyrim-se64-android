@@ -540,7 +540,7 @@ unsafe fn nt_dispatch_one(c: *mut SeCpu, target: u64, _resume: u64, rsp_after_pu
 #[inline(never)]
 unsafe fn nt_finish_call(c: *mut SeCpu, mut rc: i32, resume: u64) -> i32 {
     let cpu = &mut *c;
-    while rc == SE_TAIL_PENDING && cpu.error == SE_OK {
+    while rc == SE_TAIL_PENDING && cpu.error == SE_OK && !se_host_return_marker(cpu.rip) {
         let next = cpu.rip;
         rc = nt_dispatch_one(c, next, resume, cpu.r[4]);
     }
@@ -611,7 +611,7 @@ pub unsafe extern "C" fn se_jit_call_nt_guest(c: *mut SeCpu, target: u64, resume
 
     cpu.call_depth += 1;
     let mut rc = nt_dispatch_one(c, target, resume, new_rsp);
-    while rc == SE_TAIL_PENDING && cpu.error == SE_OK {
+    while rc == SE_TAIL_PENDING && cpu.error == SE_OK && !se_host_return_marker(cpu.rip) {
         let next = cpu.rip;
         rc = nt_dispatch_one(c, next, resume, cpu.r[4]);
     }
@@ -660,7 +660,7 @@ pub unsafe extern "C" fn se_jit_call_guest(c: *mut SeCpu, target: u64, resume: u
     }
     cpu.call_depth += 1;
     let mut rc = disp(c, target);
-    while rc == SE_TAIL_PENDING && cpu.error == SE_OK {
+    while rc == SE_TAIL_PENDING && cpu.error == SE_OK && !se_host_return_marker(cpu.rip) {
         let next = cpu.rip;
         rc = disp(c, next);
     }

@@ -2578,7 +2578,7 @@ static inline int se64_skse_guest_call_f32_64(
         }
     }
     se_return_prediction_clear64(c);
-    int rc = se_call(c, call->va, SE64_COOP_CALL_SENTINEL_RIP);
+    int rc = se_host_call64(c, call->va, SE64_COOP_CALL_SENTINEL_RIP);
     float ret_f = 0.0f;
     memcpy(&ret_f, c->xmm[0], 4u);
 

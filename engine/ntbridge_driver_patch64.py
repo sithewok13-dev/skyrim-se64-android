@@ -99,7 +99,10 @@ static int se64_ntbridge_call64(SeCpu*c,uint64_t target,uint64_t resume){
    if(rc==SE_TAIL_PENDING&&c->return_prediction_misses!=misses2)rc=rc;   /* bubble: keep, checked after leave */
    else{
     if(rc)c->error=rc;
-    else if(c->rip!=resume){c->error=SE_TARGET;rc=c->error;}
+    else if(c->rip!=resume){   /* as runtime.h se_call: after a counted miss, hand rip on */
+     if(c->return_prediction_misses!=misses2)rc=SE_TAIL_PENDING;
+     else{c->error=SE_TARGET;rc=c->error;}
+    }
    }
   }
  }

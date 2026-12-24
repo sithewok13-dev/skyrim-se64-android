@@ -437,6 +437,12 @@ PY
       echo "NOTE: Upgrading Stage 7b bundle (count=$OLD_COUNT) to include missing switch targets (reusing cached .o files via --group-manifest)."
       cp -f "$BUNDLE_SRC/manifest.json" "$PRIOR_GROUP_MANIFEST"
       rm -f "$WORK/jnilibs/arm64-v8a/libse64bodybundle.so" "$WORK/jnilibs/arm64-v8a/libse64bodybaseline.so" "$BUNDLE_ARM/libse64bodybundle.so"
+    elif ! "$PY" -c 'import hashlib,json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("runtime_sha256")==hashlib.sha256(open(sys.argv[2],"rb").read()).hexdigest() else 1)' "$BUNDLE_SRC/manifest.json" "$ENG/runtime.h"; then
+      # The driver refuses every body built against another runtime.h (its sha is pinned at
+      # generation time), and every body compiles runtime.h in: re-lift and recompile them all.
+      # No --group-manifest here, the cached .o files miss anyway.
+      echo "NOTE: engine/runtime.h changed since the Stage 7b bundle was built: re-lifting and recompiling the whole bundle (slow, once)."
+      rm -f "$WORK/jnilibs/arm64-v8a/libse64bodybundle.so" "$WORK/jnilibs/arm64-v8a/libse64bodybaseline.so" "$BUNDLE_ARM/libse64bodybundle.so"
     fi
   fi
   if [ ! -s "$WORK/jnilibs/arm64-v8a/libse64bodybundle.so" ]; then
@@ -639,12 +645,22 @@ PY
   DRV_STAGE="$WORK/driver-stage"
   mkdir -p "$DRV_STAGE/inputs" "$DRV_STAGE/lib"
   cp -a "$PREFIX_DIR/." "$DRV_STAGE/"
+  # work/prefix is generated once and keeps the engine headers of that time: take the current
+  # ones, and rebuild the prefix object whenever they differ from what it was built with.
+  for h in runtime.h thread64.h abi.h platform_posix.h crt.h win64.h; do
+    if [ -e "$DRV_STAGE/$h" ]; then cp -f "$ENG/$h" "$DRV_STAGE/$h"; fi
+  done
+  PREFIX_HDR_SHA="$(cd "$DRV_STAGE" && { cat runtime.h thread64.h abi.h platform_posix.h crt.h win64.h 2>/dev/null || true; } | sha256sum | cut -d' ' -f1)"
+  if [ "$(cat "$DRV_STAGE/inputs/translated-current-arm64.o.hdr" 2>/dev/null)" != "$PREFIX_HDR_SHA" ]; then
+    rm -f "$DRV_STAGE/inputs/translated-current-arm64.o"
+  fi
   cp -L "$WORK/jnilibs/arm64-v8a/"*.so "$DRV_STAGE/lib/"
   cp "$WORK/softfloat-arm64.a" "$DRV_STAGE/inputs/softfloat.a"
   # Compile prefix translated.c (cached across reruns) & empty continuation object
   if [ ! -s "$DRV_STAGE/inputs/translated-current-arm64.o" ] || [ "$DRV_STAGE/translated.c" -nt "$DRV_STAGE/inputs/translated-current-arm64.o" ]; then
     "$CC" -std=gnu11 -O1 -ffp-contract=off -pthread -fPIC -march=armv8.2-a \
       -I"$ENG" -I"$DRV_STAGE" -c "$DRV_STAGE/translated.c" -o "$DRV_STAGE/inputs/translated-current-arm64.o"
+    printf '%s\n' "$PREFIX_HDR_SHA" > "$DRV_STAGE/inputs/translated-current-arm64.o.hdr"
   fi
   printf '/* empty continuation unit */\n' > "$WORK/empty.c"
   "$CC" -std=gnu11 -O2 -fPIC -march=armv8.2-a -c "$WORK/empty.c" -o "$DRV_STAGE/inputs/empty-current-arm64.o"

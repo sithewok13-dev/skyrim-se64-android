@@ -51,6 +51,7 @@ enum{SE_MSVCP64_SIZE=0x1000,SE_MSVCP64_VTHUNKS=28,
  /* vthunk indexes */
  VT_IOS_DTOR=0,VT_LI_DTOR,VT_INCREF,VT_DECREF,VT_CC_DTOR,VT_CC_NOCONV,VT_CC_MAXLEN,VT_CC_ENC,VT_CC_IN,VT_CC_OUT,VT_CC_UNSHIFT,VT_CC_LENGTH,
  VT_SB_DTOR,VT_SB_LOCK,VT_SB_UNLOCK,VT_SB_OVERFLOW,VT_SB_PBACKFAIL,VT_SB_SHOWMANYC,VT_SB_UNDERFLOW,VT_SB_UFLOW,VT_SB_XSGETN,VT_SB_XSPUTN,VT_SB_SEEKOFF,VT_SB_SEEKPOS,VT_SB_SETBUF,VT_SB_SYNC,VT_SB_IMBUE,VT_SETW};
+_Static_assert(SE_HOST_RETURN_MARKER_EXACT64(SE_MSVCP64_VTHUNK+16u*SE_MSVCP64_VTHUNKS),"the msvcp140 return marker must be listed in runtime.h");
 typedef struct SeMsvcp64{
  uint8_t data[SE_MSVCP64_SIZE];uint8_t idcell[8];SeHeap*heap;SeCrt*crt;
  unsigned lock_depth[4]; /* _Lockit: guest threads are turn-serialized; depth counter only, no blocking */
@@ -153,7 +154,7 @@ static inline int mp_vcall(SeCpu*c,SeMsvcp64*s,uint64_t vt,unsigned slot,uint64_
  if(!c->dispatch)return c->error=SE_TARGET; /* guest code needs the interpreter */
  uint64_t s1=c->r[1],s2=c->r[2];c->r[1]=a1;c->r[2]=a2;
  uint64_t resume=SE_MSVCP64_VTHUNK+16u*SE_MSVCP64_VTHUNKS; /* never a thunk; return marker */
- int rc=se_call(c,f,resume);
+ int rc=se_host_call64(c,f,resume);
  c->r[1]=s1;c->r[2]=s2;
  if(rc||c->error){c->error=c->error?c->error:SE_TARGET;return c->error;}
  *ret=c->r[0];return 0;
@@ -307,7 +308,7 @@ static inline int mp_cc_forward(SeCpu*c,SeMsvcp64*s,uint64_t vt,unsigned slot,ui
  }
  if(!c->dispatch)return c->error=SE_TARGET; /* guest code needs the interpreter */
  uint64_t resume=SE_MSVCP64_VTHUNK+16u*SE_MSVCP64_VTHUNKS; /* never a thunk; return marker */
- int rc=se_call(c,f,resume);
+ int rc=se_host_call64(c,f,resume);
  c->r[1]=s1;c->r[2]=s2;
  if(rc||c->error){c->error=c->error?c->error:SE_TARGET;return c->error;}
  *ret=c->r[0];return 0;
@@ -668,7 +669,7 @@ static inline int mp_export(SeCpu*c,SeMsvcp64*s,unsigned n,int*handled){
   if(!c->dispatch)MP_FAIL;
   uint64_t s1=c->r[1],s2=c->r[2];c->r[1]=ios;c->r[2]=0;
   uint64_t resume=SE_MSVCP64_VTHUNK+16u*SE_MSVCP64_VTHUNKS; /* never a thunk */
-  int rc=se_call(c,a1,resume);c->r[1]=s1;c->r[2]=s2;
+  int rc=se_host_call64(c,a1,resume);c->r[1]=s1;c->r[2]=s2;
   if(rc||c->error){c->error=c->error?c->error:SE_TARGET;return c->error;}
   mp_pop(c,ra,a0);return 0;}
  case 0x4f:{ /* operator<<(int): sentry + num_put */

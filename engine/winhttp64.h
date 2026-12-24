@@ -85,7 +85,7 @@ static inline int se_wh_invoke(SeCpu*c,uint64_t callback,uint64_t handle,uint64_
  uint64_t at=saved-0x18;for(uint32_t i=0;i<length;++i)se_store(c,at+i,info[i],1);
  se_store(c,saved-0x28,length,8);if(c->error)return c->error;
  c->r[1]=handle;c->r[2]=context;c->r[8]=status;c->r[9]=length?at:0;c->r[4]=saved-0x48;
- if(se_call(c,callback,SE_CRT_RESUME))return c->error;
+ if(se_host_call64(c,callback,SE_CRT_RESUME))return c->error;
  if(c->r[4]!=saved-0x48)return c->error=SE_TARGET;
  c->r[4]=saved;return SE_OK;
 }
