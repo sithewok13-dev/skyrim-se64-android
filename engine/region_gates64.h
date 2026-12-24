@@ -69,7 +69,14 @@ typedef struct SeRegionGateSlot64 {
     unsigned cdepth;
     unsigned asym; /* ptrasym: owner-only, set at the owner's bind (acquire of the sticky writer flag) */
 } __attribute__((aligned(128))) SeRegionGateSlot64;
+#ifdef __APPLE__
+/* Darwin's pthread_rwlock_t is 200 bytes (56 on Linux), so the slot spans
+ * several 128-byte lines; it only has to stay whole lines (Apple's arm64
+ * cache line is 128 bytes). */
+_Static_assert(sizeof(SeRegionGateSlot64) % 128 == 0, "gate slot must stay whole 128-byte lines");
+#else
 _Static_assert(sizeof(SeRegionGateSlot64) == 128, "gate slot must stay one 128-byte line pair");
+#endif
 
 typedef struct SeRegionGateSet64 {
     pthread_mutex_t reg;               /* registration + every full write section */

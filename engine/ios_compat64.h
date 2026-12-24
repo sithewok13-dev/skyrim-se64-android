@@ -55,7 +55,9 @@
  * vm_size_t: 64-bit on LP64) and are used on every Apple target. */
 #include <Availability.h>
 #include <mach/task_info.h>
-#include <sys/random.h>     /* getentropy */
+/* No <sys/random.h>: the iOS SDK doesn't ship it; arc4random_buf comes
+ * from <stdlib.h>. */
+#include <stdlib.h>
 #include <sys/ucontext.h>
 /* arm64e (pointer authentication): the thread state is opaque
  * (__opaque_fp/lr/sp/pc) and pc writes must be signed (xnu
