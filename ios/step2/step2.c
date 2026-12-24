@@ -39,6 +39,9 @@
 #define STK_SIZE 0x40000
 #define RSP0 (STK_BASE + STK_SIZE - 0x108)  /* home space above it */
 #define IMG_BASE UINT64_C(0x140000000)
+/* The guest sees 64 MB at the image base, as the PC side maps it: reads past
+ * the image's own size give zeros on both sides. */
+#define IMG_SPAN 0x4000000
 #define RET_SENTINEL UINT64_C(0x00000000deadbee0)
 #define STEP_LIMIT 4000000
 
@@ -98,7 +101,7 @@ static uint8_t *load_image(const char *path, uint8_t *dst, const char **err)
     img_size = rd32(opt + 56);
     uint64_t base = (uint64_t)rd32(opt + 24) | (uint64_t)rd32(opt + 28) << 32;
     if (base != IMG_BASE) { free(file); *err = "image base isn't 0x140000000"; return NULL; }
-    if (!dst) dst = calloc(1, img_size);
+    if (!dst) dst = calloc(1, img_size > IMG_SPAN ? img_size : IMG_SPAN);
     if (!dst) { free(file); *err = "out of memory"; return NULL; }
     memcpy(dst, file, rd32(opt + 60));  /* headers */
     const uint8_t *sec = opt + optsz;
@@ -233,7 +236,7 @@ static int run_lifted(uint64_t address, uint32_t input, StepOut *o)
     memset(o, 0, sizeof *o);
     regions[0] = (SeRegion){ SCR_BASE, SCR_SIZE, lscr, 1 };
     regions[1] = (SeRegion){ STK_BASE, STK_SIZE, lstk, 1 };
-    regions[2] = (SeRegion){ IMG_BASE, img_size, img, 1 };
+    regions[2] = (SeRegion){ IMG_BASE, img_size > IMG_SPAN ? img_size : IMG_SPAN, img, 1 };
     static SeCpu c;
     memset(&c, 0, sizeof c);
     entry_state(input, c.r, c.xmm);
@@ -248,8 +251,12 @@ static int run_lifted(uint64_t address, uint32_t input, StepOut *o)
     uint64_t ret = RET_SENTINEL;
     memcpy(lstk + (RSP0 - STK_BASE), &ret, 8);
     int rc = dispatch(&c, address);
-    /* A body ending in a tail call hands the target back (runtime.h se_tail). */
-    for (unsigned guard = 0; rc == SE_TAIL_PENDING && guard < 1024; guard++) rc = dispatch(&c, c.rip);
+    /* A body ending in a tail call hands the target back (runtime.h se_tail).
+     * After very deep recursion (past the 256-entry return cache) a body can
+     * also come back with SE_OK and rip on a guest return address: carry on
+     * from there until the function returns to the sentinel. */
+    for (unsigned guard = 0; (rc == SE_TAIL_PENDING || (rc == SE_OK && !c.error && c.rip != RET_SENTINEL)) && guard < 100000; guard++)
+        rc = dispatch(&c, c.rip);
     if (rc == SE_TAIL_PENDING) rc = SE_TARGET;
     if (rc == SE_OK && (c.rip != RET_SENTINEL || c.r[4] != RSP0 + 8)) rc = 100;
     memcpy(o->r, c.r, sizeof o->r);
@@ -341,7 +348,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "can't map the fixed addresses\n"); return 1;
     }
     if (!load_image(argv[1], fixed, &err)) { fprintf(stderr, "%s\n", err); return 1; }
-    img = malloc(img_size);
+    img = calloc(1, img_size > IMG_SPAN ? img_size : IMG_SPAN);
     memcpy(img, fixed, img_size);
     setup_lifted_memory();
     FILE *tf = fopen(argv[2], "r"), *out = fopen(argv[5], "wb");
