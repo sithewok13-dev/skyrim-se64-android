@@ -10,8 +10,11 @@
  * app_main makes the one full-screen SDL_WINDOW_VULKAN window there (SDL
  * loads MoltenVK for it), hands it to the driver
  * (se_native_sdl_ios_adopt_window) and then keeps pumping SDL events, which
- * also serves the main queue: DXVK's SDL2 WSI makes the CAMetalLayer-backed
- * Vulkan surface there (SDL_Vulkan_CreateSurface, VK_EXT_metal_surface). The
+ * also serves the main queue. UIKit views are only made on this thread: the
+ * window's Metal view (a CAMetalLayer) is made here at start-up, before the
+ * driver starts, and DXVK's SDL2 WSI makes the Vulkan surface on the main
+ * queue (SDL_Vulkan_CreateSurface, VK_EXT_metal_surface; dispatch_sync from
+ * the driver thread, dxvk-se64-ios-wsi.patch), which this loop serves. The
  * driver runs on its own big-stack thread (the host profile's 256 MB; the
  * main thread's stack is fixed at 1 MB on iOS) and drains the SDL event queue
  * itself (se_native_sdl_pump_events), without pumping: on iOS only this main
@@ -239,6 +242,62 @@ static void dxvk_conf_default(void)
     fprintf(stderr, "ios_dxvk_conf written\n");
 }
 
+/* The window's Metal view (its CAMetalLayer), made here on the main thread
+ * at start-up, before the driver thread exists, and before the touch overlay
+ * goes over it. SDL makes that view when a Vulkan surface is made for the
+ * window (SDL_Vulkan_CreateSurface: UIKit_Metal_CreateView, a UIView), so a
+ * throwaway instance and surface make it now; the view stays the window's
+ * (SDL keeps it until the window goes). Not SDL_Metal_CreateView: on a
+ * Vulkan window it drops SDL_WINDOW_VULKAN and unloads MoltenVK, and the
+ * game's surface could then not be made. The game's own surface comes later,
+ * also on the main queue (DXVK's WSI dispatches it here); SDL gives it a view
+ * of its own and the overlay follows whichever view is the window's.
+ * Vulkan's few structures are declared here (the app has SDL's headers,
+ * not Vulkan's). Anything failing is logged and the start goes on. */
+typedef struct {
+    int32_t sType; const void *pNext; const char *pApplicationName; uint32_t applicationVersion;
+    const char *pEngineName; uint32_t engineVersion; uint32_t apiVersion;
+} IosVkApplicationInfo;
+typedef struct {
+    int32_t sType; const void *pNext; uint32_t flags; const IosVkApplicationInfo *pApplicationInfo;
+    uint32_t enabledLayerCount; const char *const *ppEnabledLayerNames;
+    uint32_t enabledExtensionCount; const char *const *ppEnabledExtensionNames;
+} IosVkInstanceCreateInfo;
+typedef void (*IosVkVoidFunction)(void);
+typedef IosVkVoidFunction (*IosVkGetInstanceProcAddr)(VkInstance, const char *);
+typedef int32_t (*IosVkCreateInstance)(const IosVkInstanceCreateInfo *, const void *, VkInstance *);
+typedef void (*IosVkDestroyInstance)(VkInstance, const void *);
+typedef void (*IosVkDestroySurfaceKHR)(VkInstance, VkSurfaceKHR, const void *);
+
+static void metal_view_now(SDL_Window *window)
+{
+    IosVkGetInstanceProcAddr gipa = (IosVkGetInstanceProcAddr)SDL_Vulkan_GetVkGetInstanceProcAddr();
+    IosVkCreateInstance create = gipa ? (IosVkCreateInstance)gipa(NULL, "vkCreateInstance") : NULL;
+    unsigned n = 0;
+    const char *ext[8];
+    if (!create || !SDL_Vulkan_GetInstanceExtensions(window, &n, NULL) || n > 8 || !SDL_Vulkan_GetInstanceExtensions(window, &n, ext)) {
+        fprintf(stderr, "ios_metal_view not made at start-up (no Vulkan entry or extensions: %s)\n", SDL_GetError());
+        return;
+    }
+    IosVkApplicationInfo app = { 0, NULL, "SkyrimSE start-up view", 1, "se64", 1, (1u << 22) | (1u << 12) };
+    IosVkInstanceCreateInfo ci = { 1, NULL, 0, &app, 0, NULL, n, ext };
+    VkInstance inst = NULL;
+    int32_t rc = create(&ci, NULL, &inst);
+    if (rc != 0 || !inst) {
+        fprintf(stderr, "ios_metal_view not made at start-up (vkCreateInstance %d)\n", (int)rc);
+        return;
+    }
+    VkSurfaceKHR surface = 0;
+    int ok = SDL_Vulkan_CreateSurface(window, inst, &surface) == SDL_TRUE;
+    fprintf(stderr, "ios_metal_view %s\n", ok ? "made on the main thread at start-up" : SDL_GetError());
+    IosVkDestroySurfaceKHR destroy_surface = (IosVkDestroySurfaceKHR)gipa(inst, "vkDestroySurfaceKHR");
+    if (ok && destroy_surface)
+        destroy_surface(inst, surface, NULL);
+    IosVkDestroyInstance destroy = (IosVkDestroyInstance)gipa(inst, "vkDestroyInstance");
+    if (destroy)
+        destroy(inst, NULL);
+}
+
 static int fail(const char *what)
 {
     fprintf(stderr, "ios_driver_stop %s\n", what);
@@ -363,6 +422,7 @@ static int app_main(int argc, char **argv)
         fprintf(stderr, "ios_window_failed %s\n", SDL_GetError());
         return fail("The game window (Vulkan on Metal) could not be made.");
     }
+    metal_view_now(window);
     {
         int w = 0, h = 0, pw = 0, ph = 0;
         SDL_GetWindowSize(window, &w, &h);
