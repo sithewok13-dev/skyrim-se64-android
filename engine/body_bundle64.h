@@ -173,6 +173,107 @@ static inline int se_body_bundle_load64(SeBodyBundleHandle64 *h){
  int rc=se_body_bundle_load_locked64(h);
  __atomic_store_n(&h->initializing,0,__ATOMIC_RELEASE);return rc;
 }
+/* Added: interior-label entries. find_label serves a target that is not a
+ * body's root but a label inside one. The guest's normal way there is a
+ * return: a RET whose host continuation did not line up hands its return
+ * address back to dispatch (se_ret's SE_TAIL_PENDING), so [rsp-8] still holds
+ * the address just popped. Any other entry at a label (an indirect CALL/JMP
+ * into the middle of a function, an exception or thread continuation) used to
+ * run with no trace, which would hide a real mid-function miss.
+ * Classes: ret (= [rsp-8], the RET route), call_site (the bytes before it are
+ * a CALL: a return point reached another way, e.g. RET imm16 or an unwind),
+ * interior (neither: the suspicious one), unread (the check would be seen by a
+ * shadow observer, or the guest read failed; counted, not classified).
+ * Always on: the counts (the RET class in a per-thread batch, so the return
+ * route adds one guest load and a thread-local add, no shared write) and a
+ * line at the 1st, 2nd, 4th, 8th... interior entry, and at exit. Off by
+ * default: SE64_LABEL_ENTRY_LOG=1 logs each interior address once (4096
+ * addresses at most, then only counted). Host memory only: the guest load
+ * keeps c->error as it was and nothing guest-visible is written, so every
+ * route (Android with the JIT included) takes the same path as before. */
+typedef struct { uint64_t total,ret,call_site,interior,unread,unique; } SeBodyLabelStats64;
+static SeBodyLabelStats64 se_body_label_stats64 __attribute__((unused));
+static __thread uint64_t se_body_label_ret_batch64 __attribute__((unused));
+#define SE_BODY_LABEL_LOG_SLOTS64 4096u
+static uint64_t se_body_label_seen64[SE_BODY_LABEL_LOG_SLOTS64] __attribute__((unused));
+static inline int se_body_label_log_on64(void){
+ static int on=-1;int v=__atomic_load_n(&on,__ATOMIC_RELAXED);
+ if(v<0){const char*e=getenv("SE64_LABEL_ENTRY_LOG");v=e&&e[0]=='1'&&!e[1];__atomic_store_n(&on,v,__ATOMIC_RELAXED);}
+ return v;
+}
+static __attribute__((unused,cold,noinline)) void se_body_label_summary64(void){
+ SeBodyLabelStats64*s=&se_body_label_stats64;
+ fprintf(stderr,"body_bundle_label_entries64 total=%llu ret=%llu call_site=%llu interior=%llu unread=%llu interior_unique_logged=%llu (ret counted in batches of 1024 per thread)\n",
+  (unsigned long long)__atomic_load_n(&s->total,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&s->ret,__ATOMIC_RELAXED),
+  (unsigned long long)__atomic_load_n(&s->call_site,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&s->interior,__ATOMIC_RELAXED),
+  (unsigned long long)__atomic_load_n(&s->unread,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&s->unique,__ATOMIC_RELAXED));
+}
+/* The exit summary, registered at the first counted label entry. */
+static inline void se_body_label_register64(void){
+ static int registered;
+ if(__builtin_expect(!__atomic_load_n(&registered,__ATOMIC_RELAXED),0)&&!__atomic_exchange_n(&registered,1,__ATOMIC_RELAXED))atexit(se_body_label_summary64);
+}
+/* x86-64 CALL encodings ending at the label: E8 rel32; FF /2 with ModRM
+ * register (2 bytes, 3 with REX), [reg] (2), [reg+disp8] (3), [rip+disp32] or
+ * [reg+disp32] (6), and their SIB forms (one byte more). A heuristic over
+ * guest code bytes, for the diagnostic only. */
+static inline int se_body_label_after_call64(const uint8_t b[8]){
+ if(b[3]==0xe8)return 1;                                         /* -5 E8 rel32 */
+ if(b[6]==0xff&&(b[7]&0x38)==0x10&&((b[7]>>6)==3||((b[7]>>6)==0&&(b[7]&7)!=4&&(b[7]&7)!=5)))return 1; /* -2 */
+ if(b[5]==0xff&&(b[6]&0x38)==0x10&&(((b[6]>>6)==1&&(b[6]&7)!=4)||((b[6]>>6)==0&&(b[6]&7)==4)))return 1; /* -3 */
+ if(b[4]==0xff&&(b[5]&0x38)==0x10&&(b[5]>>6)==1&&(b[5]&7)==4)return 1; /* -4 [sib+disp8] */
+ if(b[2]==0xff&&(b[3]&0x38)==0x10&&(((b[3]>>6)==0&&(b[3]&7)==5)||((b[3]>>6)==2&&(b[3]&7)!=4)))return 1; /* -6 */
+ if(b[1]==0xff&&(b[2]&0x38)==0x10&&(b[2]>>6)==2&&(b[2]&7)==4)return 1; /* -7 [sib+disp32] */
+ return 0;
+}
+static __attribute__((unused,cold,noinline)) void se_body_label_interior64(SeCpu*c,uint64_t target,const SeBodyBundleRecord64*r){
+ uint64_t n=__atomic_add_fetch(&se_body_label_stats64.interior,1,__ATOMIC_RELAXED);
+ if(!(n&(n-1))){
+  fprintf(stderr,"body_bundle_label_interior64 count=%llu target=0x%llx owner=0x%llx+0x%llx\n",(unsigned long long)n,
+   (unsigned long long)target,(unsigned long long)r->target,(unsigned long long)(target-r->target));
+  se_body_label_summary64();
+ }
+ if(!se_body_label_log_on64())return;
+ size_t i=(size_t)((target*UINT64_C(0x9e3779b97f4a7c15))>>52)&(SE_BODY_LABEL_LOG_SLOTS64-1);
+ for(unsigned k=0;k<SE_BODY_LABEL_LOG_SLOTS64;++k,i=(i+1)&(SE_BODY_LABEL_LOG_SLOTS64-1)){
+  uint64_t cur=__atomic_load_n(&se_body_label_seen64[i],__ATOMIC_ACQUIRE);
+  if(cur==target)return;
+  if(!cur){uint64_t z=0;
+   if(__atomic_compare_exchange_n(&se_body_label_seen64[i],&z,target,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))break;
+   if(z==target)return;}
+  if(k+1==SE_BODY_LABEL_LOG_SLOTS64)return; /* table full: counted only */
+ }
+ int saved=c->error;uint64_t top=se_load(c,c->r[4],8);c->error=saved;
+ fprintf(stderr,"body_bundle_label_entry64 n=%llu target=0x%llx owner=0x%llx+0x%llx rsp=0x%llx [rsp]=0x%llx depth=%u steps=%llu\n",
+  (unsigned long long)__atomic_add_fetch(&se_body_label_stats64.unique,1,__ATOMIC_RELAXED),(unsigned long long)target,
+  (unsigned long long)r->target,(unsigned long long)(target-r->target),(unsigned long long)c->r[4],(unsigned long long)top,
+  c->call_depth,(unsigned long long)c->steps);
+}
+/* Called only after find() missed and find_label() matched (the label route);
+ * a root entry, a memo hit and a miss never come here. */
+static inline void se_body_label_entry64(SeCpu*c,uint64_t target,const SeBodyBundleRecord64*r){
+ SeShadowPlatform64*sh=se_shadow_platform64(c);
+ if(__builtin_expect(sh&&sh->observer,0)){
+  __atomic_add_fetch(&se_body_label_stats64.total,1,__ATOMIC_RELAXED);
+  __atomic_add_fetch(&se_body_label_stats64.unread,1,__ATOMIC_RELAXED);return;
+ }
+ int saved=c->error;
+ uint64_t popped=se_load(c,c->r[4]-8,8);int bad=c->error!=saved;c->error=saved;
+ if(__builtin_expect(!bad&&popped==target,1)){
+  /* The RET route: thread-local, flushed to the shared counts every 1024. */
+  if(!(++se_body_label_ret_batch64&1023)){
+   __atomic_add_fetch(&se_body_label_stats64.ret,1024,__ATOMIC_RELAXED);
+   __atomic_add_fetch(&se_body_label_stats64.total,1024,__ATOMIC_RELAXED);se_body_label_register64();
+  }
+  return;
+ }
+ __atomic_add_fetch(&se_body_label_stats64.total,1,__ATOMIC_RELAXED);se_body_label_register64();
+ uint8_t b[8];uint64_t code=se_load(c,target-8,8);bad=c->error!=saved;c->error=saved;
+ if(bad){__atomic_add_fetch(&se_body_label_stats64.unread,1,__ATOMIC_RELAXED);return;}
+ for(unsigned k=0;k<8;++k)b[k]=(uint8_t)(code>>(8*k));
+ if(se_body_label_after_call64(b)){__atomic_add_fetch(&se_body_label_stats64.call_site,1,__ATOMIC_RELAXED);return;}
+ se_body_label_interior64(c,target,r);
+}
 /* 1 = matched and invoked, 0 = disabled or absent target, -1 = malformed ABI. */
 static inline int se_body_bundle_call64(SeBodyBundleHandle64 *h,SeCpu *c,uint64_t target,
                                          const char *expected_runtime,int *result){
@@ -209,7 +310,7 @@ static inline int se_body_bundle_call64(SeBodyBundleHandle64 *h,SeCpu *c,uint64_
  size_t slot=se_body_admission_slot64(target);
  r=__atomic_load_n(&h->admitted[slot],__ATOMIC_ACQUIRE);
  if(!r||r->target!=target){
-  r=h->find(target);if(!r)r=h->find_label(target);if(!r)return 0;
+  r=h->find(target);if(!r){r=h->find_label(target);if(r)se_body_label_entry64(c,target,r);}if(!r)return 0;
   const SeBodyAbi64 *a=r->abi?r->abi():NULL;
   if(!r->entry||!a||!se_body_bundle_image_pinned64(r->image_sha256)||
      !se_body_bundle_manifest_ok64(a,r->target,r->image_sha256,expected_runtime,r->source_sha256)){
@@ -222,7 +323,7 @@ static inline int se_body_bundle_call64(SeBodyBundleHandle64 *h,SeCpu *c,uint64_
   * published target/record pair can mix generations under parallel writers. */
  r=__atomic_load_n(&h->cached_record,__ATOMIC_ACQUIRE);
  if(!r||r->target!=target){
-  r=h->find(target);if(!r)r=h->find_label(target);if(!r)return 0;
+  r=h->find(target);if(!r){r=h->find_label(target);if(r)se_body_label_entry64(c,target,r);}if(!r)return 0;
   const SeBodyAbi64 *a=r->abi?r->abi():NULL;
   if(!r->entry||!a||!se_body_bundle_image_pinned64(r->image_sha256)||
      !se_body_bundle_manifest_ok64(a,r->target,r->image_sha256,expected_runtime,r->source_sha256)){

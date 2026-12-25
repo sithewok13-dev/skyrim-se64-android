@@ -14,7 +14,10 @@
  * Vulkan surface there (SDL_Vulkan_CreateSurface, VK_EXT_metal_surface). The
  * driver runs on its own big-stack thread (the host profile's 256 MB; the
  * main thread's stack is fixed at 1 MB on iOS) and drains the SDL event queue
- * itself (se_native_sdl_pump_events).
+ * itself (se_native_sdl_pump_events), without pumping: on iOS only this main
+ * thread pumps, so SDL's UIKit and GameController updates stay on it. Game
+ * controllers are opened here too, before the driver's input code opens them
+ * (which then only adds a reference), and kept until the app ends.
  *
  * Files: the app's Documents folder (Files > On My iPhone > the app) is the
  * run folder, as the Linux rig's run/: Game-image.bin, Game-input.bin and the
@@ -55,6 +58,45 @@ static void *driver_thread(void *unused)
     fflush(stderr);
     __atomic_store_n(&driver_done, 1, __ATOMIC_RELEASE);
     return NULL;
+}
+
+/* Game controllers: SDL's iOS joystick open (GCController handlers, haptics)
+ * runs on the main thread. The driver's DInput/XInput code opens the same
+ * devices on its thread later; SDL then only counts another reference. The
+ * handles here are kept, detached ones too, until SDL_Quit, so the driver
+ * thread never drops the last reference (which would run the device close
+ * there). More than HELD devices in one run: the rest are left to the driver. */
+#define HELD 16
+static void open_controllers(void)
+{
+    static SDL_GameController *held[HELD];
+    static SDL_JoystickID ids[HELD];
+    static unsigned n;
+    static int told;
+    int count = SDL_NumJoysticks();
+    for (int i = 0; i < count; ++i) {
+        if (!SDL_IsGameController(i))
+            continue;
+        SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(i);
+        int known = 0;
+        for (unsigned k = 0; k < n; ++k)
+            known |= ids[k] == id;
+        if (known || id < 0)
+            continue;
+        if (n == HELD) {
+            if (!told)
+                fprintf(stderr, "ios_controller_limit %u: later controllers are opened by the driver thread\n", HELD);
+            told = 1;
+            return;
+        }
+        SDL_GameController *g = SDL_GameControllerOpen(i);
+        if (!g)
+            continue;
+        held[n] = g;
+        ids[n++] = id;
+        const char *name = SDL_GameControllerName(g);
+        fprintf(stderr, "ios_controller_open id=%d %s\n", (int)id, name ? name : "(no name)");
+    }
 }
 
 /* KEY=VALUE lines; later lines win; values are taken as written. */
@@ -216,12 +258,14 @@ static int app_main(int argc, char **argv)
     fprintf(stderr, "ios_driver_thread stack=%lu MB\n", mb);
 
     /* UIKit's events and the main queue (DXVK's surface) while the driver
-     * runs. The driver takes the SDL events off the queue itself. The wait
-     * between pumps runs the main run loop, never a sleep: with the main
-     * thread asleep UIKit holds touches back for seconds (the Raze port's
-     * lesson). */
+     * runs. The driver takes the SDL events off the queue itself, never
+     * pumping. The wait between pumps runs the main run loop, never a sleep:
+     * with the main thread asleep UIKit holds touches back for seconds (the
+     * Raze port's lesson). */
+    open_controllers();
     while (!__atomic_load_n(&driver_done, __ATOMIC_ACQUIRE)) {
         SDL_PumpEvents();
+        open_controllers();
         CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.004, false);
     }
     pthread_join(thread, NULL);

@@ -34,7 +34,10 @@ int se_native_sdl_frame(int width,int height,SeWindowFrame64*out){
 #ifdef SE64_IOS_SDL64
  if(!surface_window)surface_window=ios_window;
  if(!surface_window){SDL_SetError("no iOS window handed over by the app");goto fail;}
- if(!(SDL_GetWindowFlags(surface_window)&SDL_WINDOW_VULKAN))goto fail;
+ /* Added (iOS): SDL_GetWindowFlags sets no error, so say what is wrong
+  * instead of printing whatever stale SDL error was left from before. */
+ if(!(SDL_GetWindowFlags(surface_window)&SDL_WINDOW_VULKAN)){
+  SDL_SetError("the iOS window handed over by the app was not made with SDL_WINDOW_VULKAN (flags 0x%x)",(unsigned)SDL_GetWindowFlags(surface_window));goto fail;}
  ios_width=width;ios_height=height;
  *out=(SeWindowFrame64){surface_window,0,0,0,0};return 1;
 #endif
@@ -101,7 +104,14 @@ int se_native_sdl_set_visible(void*window,int visible){
 }
 
 int se_native_sdl_focus_state(void*window,int*out){
- if(!surface_window||window!=surface_window||!out)return 0;SDL_PumpEvents();*out=SDL_GetKeyboardFocus()==surface_window;return 1;
+ if(!surface_window||window!=surface_window||!out)return 0;
+#ifdef SE64_IOS_SDL64
+ /* Added (iOS): only the main thread pumps (the app entry's loop); the
+  * focus SDL keeps is read as it stands. */
+#else
+ SDL_PumpEvents();
+#endif
+ *out=SDL_GetKeyboardFocus()==surface_window;return 1;
 }
 int se_native_sdl_foreground(void*window){
  int visible;if(!se_native_sdl_visibility(window,&visible)||!visible)return 0;
@@ -259,8 +269,28 @@ static int player_pump(SeNativeSdlEventSink sink,void*context){
   se_player_consume64(player_shared);
  }return count;
 }
+#ifdef SE64_IOS_SDL64
+/* Added (iOS): SDL_PollEvent pumps first, and SDL's UIKit pump runs a run
+ * loop and updates the joysticks (GameController) on the calling thread. On
+ * iOS only the main thread pumps (ios/driver/ios_driver_main.c: SDL_PumpEvents
+ * in its run-loop wait); the driver thread only takes what is already queued,
+ * with SDL_PeepEvents (SDL's queue is locked, so this is safe across threads).
+ * The sentinel SDL_PollEvent would have consumed is skipped (none is pushed
+ * by a plain SDL_PumpEvents). A queue error is logged once and read as empty. */
+static int native_sdl_take_event(SDL_Event*event){
+ for(;;){
+  int n=SDL_PeepEvents(event,1,SDL_GETEVENT,SDL_FIRSTEVENT,SDL_LASTEVENT);
+  if(n<0){static int told;if(!told){told=1;fprintf(stderr,"native_sdl_peep_failed %s\n",SDL_GetError());}return 0;}
+  if(!n)return 0;
+  if(event->type==0x7F00u)continue; /* SDL_POLLSENTINEL */
+  return 1;
+ }
+}
+#else
+static int native_sdl_take_event(SDL_Event*event){return SDL_PollEvent(event);}
+#endif
 int se_native_sdl_pump_events(SeNativeSdlEventSink sink,void*context){
- if(!sink)return -1;int count=player_pump(sink,context);if(count<0||native_keys_poll())return -1;SDL_Event event;while(SDL_PollEvent(&event)){++count;if(!sink(&event,context))return -1;}if(native_keys_ack())return -1;return count;
+ if(!sink)return -1;int count=player_pump(sink,context);if(count<0||native_keys_poll())return -1;SDL_Event event;while(native_sdl_take_event(&event)){++count;if(!sink(&event,context))return -1;}if(native_keys_ack())return -1;return count;
 }
 /* Windows virtual-key -> current SDL keyboard state (GetAsyncKeyState high bit).
  * Returns 1 down, 0 up, -1 for keys without a mapping in this table. */
