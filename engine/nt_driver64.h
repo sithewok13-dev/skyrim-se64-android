@@ -51,10 +51,15 @@ typedef struct { uint64_t base, len; uintptr_t host; } SeNtAlias64;
  * reservation later; a band that cannot be reserved keeps NT off for the whole process (decided before arming). */
 typedef struct { uint64_t base, len; int reserved; } SeNtBand64;
 /* (the former 0x7d.. post-prefix bands live at 0x3d.. inside the identity aperture: nt_driver_patch64.py) */
-/* iOS: these bands (0x7e30000000-0x7f40020000, about 505 GB up) and the identity cells lie above the default iOS
- * user address limit (about 64 GB). They can only be reserved when the app has the
- * com.apple.developer.kernel.extended-virtual-addressing entitlement; without it every band is unavailable, NT
- * stays off for the whole process and the game runs on Tier-0 (slower, same results). */
+/* iOS: NT is always off there, whatever the entitlements. Arming needs the identity aperture
+ * (se_identity_active64), and that is a se_direct_map64 mapping, whose span() takes only 4 KiB host pages
+ * (direct_memory64.c); iOS has 16 KiB pages, so identity never comes up, the log says
+ * "nt64 off reason=identity_inactive" and the game runs on Tier-0 (slower, same results). The app also points
+ * SE64_NT_LIB at nothing. The Darwin code below (bands, aliases, cells) is kept compiled but is not reached on
+ * iOS. If identity is ever allowed on 16 KiB hosts: these bands (0x7e30000000-0x7f40020000, about 505 GB up)
+ * lie above the default iOS address limit (about 64 GB) and need the extended-virtual-addressing entitlement,
+ * and se64_nt_alias64 must then refuse a new alias that shares a 16 KiB page with an earlier one at a
+ * different host offset (today it only skips ranges wholly inside an earlier alias). */
 static SeNtBand64 se64_nt_bands64[] = {
     {UINT64_C(0x7e30000000), 0x10000, 0}, {UINT64_C(0x7e40000000), 0x10000, 0}, {UINT64_C(0x7e60000000), 0x10000, 0},
     {UINT64_C(0x7e80000000), 0x10000, 0}, {UINT64_C(0x7f40000000), 0x20000, 0}};
@@ -282,6 +287,7 @@ static pthread_mutex_t se64_nt_alias_gate64 = PTHREAD_MUTEX_INITIALIZER;
  * se_compat_map_fixed) would split the two views, and the game would then read stale bytes at the identity
  * address. This file does not guard against it; a later change should refuse such a discard for ranges
  * listed in se64_nt_aliases64.
+ * Not reached on iOS today: NT never arms there (identity needs 4 KiB host pages; see se64_nt_bands64).
  * What the game sees: nothing; no guest address, byte or result changes. */
 static int se64_nt_alias64(uint64_t base, uint64_t size, uint8_t *data) {
     uintptr_t host = (uintptr_t)data;
@@ -372,8 +378,8 @@ static int se64_nt_copy_cell64(uint64_t base, uint64_t size, const uint8_t *data
 #if defined(__APPLE__)
     /* Added (iOS): no MAP_FIXED_NOREPLACE on Darwin. Take the cell's whole host page (16 KiB) at its fixed address,
      * failing if anything is there (se_compat_reserve_fixed, zero-filled), then make it read-write. The rest of
-     * that page reads as zeros, as the rest of the 4 KiB page does on Linux. Above the default address limit this
-     * needs the extended-virtual-addressing entitlement (see se64_nt_bands64); without it -8, the cell stays exempt. */
+     * that page reads as zeros, as the rest of the 4 KiB page does on Linux. Not reached on iOS today: NT never
+     * arms there (identity needs 4 KiB host pages; see se64_nt_bands64), so the cell stays exempt. */
     const uint64_t pm = (uint64_t)se_compat_page_size() - 1, gpage = base & ~pm;
     if (se_compat_reserve_fixed(gpage, pm + 1)) return -8;
     if (mprotect((void *)(uintptr_t)gpage, (size_t)(pm + 1), PROT_READ | PROT_WRITE)) { munmap((void *)(uintptr_t)gpage, (size_t)(pm + 1)); return -8; }
