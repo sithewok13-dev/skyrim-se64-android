@@ -170,7 +170,16 @@ static inline void se64_perf_body64(int found){
  else if(!found)__atomic_add_fetch(&se64_perf_counters.body_misses,1,__ATOMIC_RELAXED);
 }
 
+#if defined(__APPLE__)
+/* Added (iOS): the app's touch overlay counts Presents for its FPS readout.
+ * Weak, so every unit that includes this shares one pointer; the app finds it
+ * with dlsym and sets it before the driver thread starts. */
+void (*se64_ios_present_hook)(void) __attribute__((weak,visibility("default"))) = 0;
+#endif
 static inline void se64_perf_present64(void){
+#if defined(__APPLE__)
+ {void (*hook)(void)=__atomic_load_n(&se64_ios_present_hook,__ATOMIC_RELAXED);if(hook)hook();}
+#endif
  if(!__builtin_expect(se64_perf_on64(),0))return;
  __atomic_add_fetch(&se64_perf_counters.presents,1,__ATOMIC_RELAXED);
 }

@@ -28,14 +28,19 @@ def link_flags64():
 # -exported_symbols_list: these names in Mach-O spelling, plus the app
 # entry's two. A body framework links against it for the same ABI.
 APPLE_ENTRY = ('se64_driver_main', 'se_native_sdl_ios_adopt_window')
+# Added (iOS): perfstats64.h's weak Present hook, which the app's touch overlay
+# sets through dlsym for its FPS readout; listed only when the objects define it.
+APPLE_OPTIONAL = ('se64_ios_present_hook',)
 
 
 def apple_exports64(defined=None):
     """Mach-O export list; OPTIONAL names only when `defined` (a set of
     Mach-O names in the objects) holds them. REQUIRED and APPLE_ENTRY always."""
     names = []
-    for name in REQUIRED+APPLE_ENTRY+OPTIONAL:
+    for name in REQUIRED+APPLE_ENTRY+OPTIONAL+APPLE_OPTIONAL:
         mach = '_'+name
+        if name in APPLE_OPTIONAL and (defined is None or mach not in defined):
+            continue
         if name in OPTIONAL and defined is not None and mach not in defined:
             continue
         names.append(mach)

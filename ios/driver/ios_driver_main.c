@@ -39,6 +39,7 @@
 #include <os/proc.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <stdint.h>
 #include <pthread.h>
@@ -46,6 +47,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "../touch/SkyrimTouch.h"
+#include "../touch/SkyrimTouchView.h"
 
 #include "ios_game_setup.h"
 
@@ -320,6 +323,16 @@ static int app_main(int argc, char **argv)
     mem_start_report();
     mem_pressure_watch();
     dxvk_conf_default();
+    /* Added (iOS): the touch controls' virtual pad (ios/touch/). Before the
+     * driver thread: it points the driver's XInput bridge at the pad's file. */
+    int touch_on = SkyrimTouchView_Prepare();
+    {
+        /* The FPS readout counts the driver's Presents (engine/perfstats64.h). */
+        void (**hook)(void) = (void (**)(void))dlsym(RTLD_DEFAULT, "se64_ios_present_hook");
+        if (hook)
+            *hook = SkyrimTouch_NotePresent;
+        fprintf(stderr, "ios_touch present hook %s\n", hook ? "set" : "not found (FPS readout shows --)");
+    }
 
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
     SDL_SetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "2");
@@ -342,6 +355,8 @@ static int app_main(int argc, char **argv)
         fprintf(stderr, "ios_window %dx%d points, %dx%d pixels\n", w, h, pw, ph);
     }
     se_native_sdl_ios_adopt_window(window);
+    if (touch_on)
+        SkyrimTouchView_Attach(window);
 
     static const char *const need[] = { "Game-image.bin", "Game-input.bin" };
     for (unsigned i = 0; i < 2; ++i)
