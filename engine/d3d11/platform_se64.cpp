@@ -11,6 +11,12 @@
 // vkCreateAndroidSurfaceKHR, so the original swapchain presents to the real
 // Android window. No surface is ever invented; without a registered window the
 // bridge stops instead.
+//
+// Added (iOS): SE64_IOS_WINDOW=1 (set by the iOS app entry, which made the
+// full-screen SDL_WINDOW_VULKAN window on the main thread) requests
+// VK_KHR_surface and VK_EXT_metal_surface; the swapchain's HWND is that
+// SDL_Window and the SDL2 WSI makes its CAMetalLayer-backed surface on
+// MoltenVK (SDL_Vulkan_CreateSurface, on the main thread).
 #include "dxvk_platform_exts.h"
 
 #include "sdl2/wsi_native_surface.h"
@@ -34,6 +40,15 @@ namespace {
   bool env_opt_in() {
     const char* value = std::getenv("SE64_ANDROID_WINDOW");
     return value && value[0] == '1' && !value[1];
+  }
+
+  bool ios_window_opt_in() {
+#if defined(__APPLE__)
+    const char* value = std::getenv("SE64_IOS_WINDOW");
+    return value && value[0] == '1' && !value[1];
+#else
+    return false;
+#endif
   }
 
 }
@@ -76,6 +91,8 @@ namespace dxvk {
   DxvkPlatformExts DxvkPlatformExts::s_instance;
 
   std::string_view DxvkPlatformExts::getName() {
+    if (ios_window_opt_in())
+      return std::string_view("SE64 iOS SDL window (VK_EXT_metal_surface)");
     return se_d3d11_android_window_active()
       ? std::string_view("SE64 ANativeWindow (VK_KHR_android_surface)")
       : std::string_view("SE64 offscreen probe (no window surface)");
@@ -83,7 +100,10 @@ namespace dxvk {
 
   DxvkNameSet DxvkPlatformExts::getInstanceExtensions() {
     DxvkNameSet names;
-    if (se_d3d11_android_window_active()) {
+    if (ios_window_opt_in()) {
+      names.add("VK_KHR_surface");
+      names.add("VK_EXT_metal_surface");
+    } else if (se_d3d11_android_window_active()) {
       names.add("VK_KHR_surface");
       names.add("VK_KHR_android_surface");
     }

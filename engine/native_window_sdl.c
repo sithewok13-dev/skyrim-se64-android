@@ -11,10 +11,33 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include "player_input_sdl64.h"
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 static SDL_Window*surface_window;
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+/* Added (iOS): UIKit owns the window. The app entry makes it on the main
+ * thread (full screen, SDL_WINDOW_VULKAN, so SDL has loaded MoltenVK) and
+ * hands it over; the driver thread never creates, sizes, moves, titles, shows
+ * or hides it (UIKit calls off the main thread). The guest's client area is
+ * the size it asked for; DXVK scales its back buffer to the CAMetalLayer. */
+#define SE64_IOS_SDL64 1
+static SDL_Window*ios_window;
+static int ios_width,ios_height,ios_visible=1;
+void se_native_sdl_ios_adopt_window(void*window){ios_window=window;}
+#else
+void se_native_sdl_ios_adopt_window(void*window){(void)window;}
+#endif
 static void close_surface(void){if(surface_window)SDL_DestroyWindow(surface_window);surface_window=NULL;SDL_Quit();}
 int se_native_sdl_frame(int width,int height,SeWindowFrame64*out){
  if(!out||width<1||height<1||width>8192||height>8192)return 0;
+#ifdef SE64_IOS_SDL64
+ if(!surface_window)surface_window=ios_window;
+ if(!surface_window){SDL_SetError("no iOS window handed over by the app");goto fail;}
+ if(!(SDL_GetWindowFlags(surface_window)&SDL_WINDOW_VULKAN))goto fail;
+ ios_width=width;ios_height=height;
+ *out=(SeWindowFrame64){surface_window,0,0,0,0};return 1;
+#endif
  int vulkan=getenv("SE64_NATIVE_VULKAN_WINDOW")!=NULL;
  if(!surface_window){
   if(SDL_InitSubSystem(SDL_INIT_VIDEO))goto fail;
@@ -40,6 +63,9 @@ fail:fprintf(stderr,"native_SDL_window_failed %s\n",SDL_GetError());return 0;
 
 int se_native_sdl_bind_window(const char*title,int x,int y,int width,int height,int visible,void**out){
  SeWindowFrame64 frame;if(!title||!out||!se_native_sdl_frame(width,height,&frame))return 0;
+#ifdef SE64_IOS_SDL64
+ (void)x;(void)y;ios_visible=!!visible;*out=surface_window;return 1;
+#endif
  SDL_SetWindowTitle(surface_window,title);SDL_SetWindowPosition(surface_window,x,y);
  /* Opt-in declared host profile: pointer parked at the desktop's last pixel,
   * outside the bound window, before any show (no synthetic enter/motion). */
@@ -52,7 +78,11 @@ int se_native_sdl_bind_window(const char*title,int x,int y,int width,int height,
 }
 
 int se_native_sdl_visibility(void*window,int*out){
- if(!surface_window||window!=surface_window||!out)return 0;Uint32 flags=SDL_GetWindowFlags(surface_window);if(!(flags&(SDL_WINDOW_SHOWN|SDL_WINDOW_HIDDEN)))return 0;*out=!!(flags&SDL_WINDOW_SHOWN);return 1;
+ if(!surface_window||window!=surface_window||!out)return 0;
+#ifdef SE64_IOS_SDL64
+ *out=ios_visible;return 1;
+#endif
+ Uint32 flags=SDL_GetWindowFlags(surface_window);if(!(flags&(SDL_WINDOW_SHOWN|SDL_WINDOW_HIDDEN)))return 0;*out=!!(flags&SDL_WINDOW_SHOWN);return 1;
 }
 static void capture_visible_root(void){
  if(!getenv("SE64_CAPTURE_PLATFORM_ROOT"))return;SDL_Delay(20);
@@ -61,6 +91,9 @@ static void capture_visible_root(void){
 }
 int se_native_sdl_set_visible(void*window,int visible){
  if(!surface_window||window!=surface_window||(visible!=0&&visible!=1))return 0;
+#ifdef SE64_IOS_SDL64
+ ios_visible=visible;return 1;
+#endif
  if(visible)SDL_ShowWindow(surface_window);else SDL_HideWindow(surface_window);SDL_PumpEvents();
  int actual;if(!se_native_sdl_visibility(window,&actual)||actual!=visible)return 0;
  if(visible){if(!(SDL_GetWindowFlags(surface_window)&SDL_WINDOW_VULKAN)){SDL_Surface*s=SDL_GetWindowSurface(surface_window);if(!s||SDL_UpdateWindowSurface(surface_window))return 0;}capture_visible_root();}
@@ -71,7 +104,11 @@ int se_native_sdl_focus_state(void*window,int*out){
  if(!surface_window||window!=surface_window||!out)return 0;SDL_PumpEvents();*out=SDL_GetKeyboardFocus()==surface_window;return 1;
 }
 int se_native_sdl_foreground(void*window){
- int visible;if(!se_native_sdl_visibility(window,&visible)||!visible)return 0;SDL_RaiseWindow(surface_window);
+ int visible;if(!se_native_sdl_visibility(window,&visible)||!visible)return 0;
+#ifdef SE64_IOS_SDL64
+ return 1; /* the app's only window: in front whenever the app is */
+#endif
+ SDL_RaiseWindow(surface_window);
  if(SDL_SetWindowInputFocus(surface_window))return 0;
  for(unsigned i=0;i<25;++i){int focused;if(!se_native_sdl_focus_state(window,&focused))return 0;if(focused)return 1;SDL_Delay(2);}return 0;
 }
@@ -85,7 +122,12 @@ int se_native_sdl_cursor_visible(void*window,int visible){
 }
 int se_native_sdl_client_size(void*window,int*width,int*height){
  /* Borderless platform window: the client area is the whole native window. */
- if(!window||!width||!height)return 0;int top=0,left=0,bottom=0,right=0;
+ if(!window||!width||!height)return 0;
+#ifdef SE64_IOS_SDL64
+ if(window!=surface_window)return 0;if(ios_width>0&&ios_height>0){*width=ios_width;*height=ios_height;return 1;}
+ SDL_GetWindowSize(window,width,height);return *width>0&&*height>0;
+#endif
+ int top=0,left=0,bottom=0,right=0;
  if(!(SDL_GetWindowFlags(window)&SDL_WINDOW_BORDERLESS)||SDL_GetWindowBordersSize(window,&top,&left,&bottom,&right)||top||left||bottom||right)return 0;
  SDL_GetWindowSize(window,width,height);return *width>0&&*height>0;
 }

@@ -27,4 +27,7 @@ int se_native_sdl_cursor_position(int*x,int*y);
 int se_native_sdl_pump_events(SeNativeSdlEventSink,void*);
 /* Gate .keys starting on an acquired foreground keyboard (default 1). */
 void se_native_sdl_set_keys_ready(int ready);
+/* Added (iOS): the app entry hands over the one full-screen SDL_WINDOW_VULKAN
+ * window it made on the main thread; se_native_sdl_frame adopts it. */
+void se_native_sdl_ios_adopt_window(void*window);
 #endif

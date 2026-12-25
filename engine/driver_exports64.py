@@ -23,6 +23,25 @@ def link_flags64():
     return ['-Wl,--export-dynamic-symbol='+name for name in REQUIRED+OPTIONAL]
 
 
+# Added (iOS): ld64 has no --export-dynamic-symbol. The iOS driver is a
+# dylib (the app's SE64Driver framework) whose exports are an
+# -exported_symbols_list: these names in Mach-O spelling, plus the app
+# entry's two. A body framework links against it for the same ABI.
+APPLE_ENTRY = ('se64_driver_main', 'se_native_sdl_ios_adopt_window')
+
+
+def apple_exports64(defined=None):
+    """Mach-O export list; OPTIONAL names only when `defined` (a set of
+    Mach-O names in the objects) holds them. REQUIRED and APPLE_ENTRY always."""
+    names = []
+    for name in REQUIRED+APPLE_ENTRY+OPTIONAL:
+        mach = '_'+name
+        if name in OPTIONAL and defined is not None and mach not in defined:
+            continue
+        names.append(mach)
+    return names
+
+
 def host_recipe64(script):
     """Generate a self-contained HOST recipe from this ABI (also for remotes).
 
@@ -154,15 +173,21 @@ def check_exports64(driver, bodies=(), nm='nm'):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('command', choices=('flags','check','audit-source','host-recipe','check-host-recipe'))
+    p.add_argument('command', choices=('flags','apple-exports','check','audit-source','host-recipe','check-host-recipe'))
     p.add_argument('--driver', type=Path)
     p.add_argument('--recipe', type=Path)
     p.add_argument('--body', action='append', default=[], type=Path)
     p.add_argument('--nm', default='nm')
+    p.add_argument('--defined', type=Path, help='apple-exports: file of defined Mach-O names (nm -gU)')
     p.add_argument('--source', type=Path, default=Path(__file__).resolve().parent)
     a = p.parse_args()
     if a.command == 'flags':
         print(' '.join(link_flags64()))
+    elif a.command == 'apple-exports':
+        defined = None
+        if a.defined:
+            defined = {line.split()[-1] for line in a.defined.read_text().splitlines() if line.split()}
+        print('\n'.join(apple_exports64(defined)))
     elif a.command in ('host-recipe', 'check-host-recipe'):
         if not a.recipe:
             p.error('host-recipe requires --recipe')

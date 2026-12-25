@@ -14,11 +14,53 @@ typedef struct {
 } SeMemorySnapshot;
 typedef struct {void *context;int (*query)(void *,SeMemorySnapshot *);} SeMemoryStatus;
 typedef struct {uint64_t commit_limit,commit_used,virtual_size,available_virtual;} SeMemoryBudget;
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+/* Added (iOS): GlobalMemoryStatusEx reports the phone. iOS stops an app at
+ * its own memory limit (jetsam), well below the device's RAM, so the
+ * available figures are what this process may still use:
+ * os_proc_available_memory() (iOS 13+), its commit limit that plus the
+ * footprint (TASK_VM_INFO phys_footprint, what the limit counts). The total
+ * is hw.memsize; the virtual range stays the provider's. SE64_MEMORY_FIXTURE=1
+ * keeps the provider's figures whole. A line goes to stderr on the first call
+ * and then at most every 30 s. */
+#include <os/proc.h>
+#include <sys/sysctl.h>
+#include <mach/mach.h>
+#include <stdlib.h>
+#include <time.h>
+#define SE64_MEMORY_STATUS_IOS64 1
+static inline int se_ios_memory_snapshot64(SeMemorySnapshot *s){
+    uint64_t total=0;size_t size=sizeof total;
+    if(sysctlbyname("hw.memsize",&total,&size,NULL,0)||!total)return 0;
+    task_vm_info_data_t vi;mach_msg_type_number_t count=TASK_VM_INFO_COUNT;
+    if(task_info(mach_task_self(),TASK_VM_INFO,(task_info_t)&vi,&count)!=KERN_SUCCESS)return 0;
+    uint64_t used=vi.phys_footprint,left=0;
+    if(__builtin_available(iOS 13.0,*))left=(uint64_t)os_proc_available_memory();
+    if(!left)left=total>used?total-used:0; /* no limit known (e.g. under a debugger) */
+    if(left>total)left=total;
+    uint64_t limit=used>UINT64_MAX-left?UINT64_MAX:used+left;
+    s->physical=total;s->available_physical=left;s->commit=limit;s->available_commit=left;
+    s->load=(uint32_t)(100.0L*(long double)(total-left)/(long double)total);
+    static uint64_t reported;struct timespec ts;clock_gettime(CLOCK_MONOTONIC,&ts);
+    uint64_t now=(uint64_t)ts.tv_sec,last=__atomic_load_n(&reported,__ATOMIC_RELAXED);
+    if((!last||now-last>=30)&&__atomic_compare_exchange_n(&reported,&last,now?now:1,0,__ATOMIC_RELAXED,__ATOMIC_RELAXED))
+        fprintf(stderr,"memory_status_ios64 footprint=%llu available=%llu limit=%llu device=%llu load=%u\n",
+            (unsigned long long)used,(unsigned long long)left,(unsigned long long)limit,(unsigned long long)total,s->load);
+    return 1;
+}
+#endif
+#endif
 static inline int se_memory_status(SeCpu *c,SeMemoryStatus *p,uint64_t address){
     if(!se_ptr(c,address,64,1))return 0;
     if(se_load(c,address,4)!=64){se_win_error(c,87);return 0;}
     SeMemorySnapshot s={0};
-    if(!p||!p->query||!p->query(p->context,&s)||!s.physical||s.load>100||
+    int queried=p&&p->query&&p->query(p->context,&s);
+#ifdef SE64_MEMORY_STATUS_IOS64
+    if(queried&&!getenv("SE64_MEMORY_FIXTURE"))queried=se_ios_memory_snapshot64(&s);
+#endif
+    if(!queried||!s.physical||s.load>100||
        s.available_physical>s.physical||s.available_commit>s.commit||s.available_virtual>s.virtual_size){
         se_win_error(c,8);return 0;
     }
