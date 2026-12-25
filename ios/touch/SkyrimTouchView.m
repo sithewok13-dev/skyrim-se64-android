@@ -410,7 +410,8 @@ static UIColor *gold(CGFloat a) { return [UIColor colorWithRed:1 green:0.75 blue
         if (i == ST_T_FPS && t->fps_shown) lit = YES;
         if (i == ST_T_OPACITY && t->slider_open) lit = YES;
         if (i == ST_T_GYRO && t->gyro != ST_GYRO_OFF) lit = YES;
-        [self drawButton:b lit:lit alpha:(tray || i == ST_MENU) ? 1.0 : a];
+        /* OPACITY: every control follows it, MENU too; the tray's rows stay at full. */
+        [self drawButton:b lit:lit alpha:tray ? 1.0 : a];
     }
     if (t->slider_open) {
         CGRect track = CGRectMake(t->slider_x, t->slider_y - 3, t->slider_w, 6);
