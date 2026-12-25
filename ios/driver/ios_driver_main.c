@@ -34,7 +34,13 @@
 #include <SDL.h>
 #include <SDL_vulkan.h>
 #include <CoreFoundation/CoreFoundation.h>
+#include <dispatch/dispatch.h>
+#include <mach/mach.h>
+#include <os/proc.h>
+#include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <errno.h>
+#include <stdint.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -123,6 +129,112 @@ static void load_env_file(const char *path)
     fprintf(stderr, "ios_env_file %s: %u settings\n", path, n);
 }
 
+/* ---- Memory figures for the phone (Added, iOS) ----
+ * Log lines only, no change to the game: what iOS gives this app (page size,
+ * RAM, the memory limit left, the address space at the NT tier's fixed
+ * provider bands and how high the app can map), then every 30 s the
+ * footprint (what iOS's memory limit counts) with its peak, and a line when
+ * iOS reports memory pressure. See skyrim-ios-MEMPLAN.md. */
+static uint64_t mem_peak;
+
+static void mem_now(uint64_t *footprint, uint64_t *left)
+{
+    task_vm_info_data_t vi;
+    mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
+    *footprint = 0;
+    *left = (uint64_t)os_proc_available_memory();
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &n) == KERN_SUCCESS)
+        *footprint = vi.phys_footprint;
+    if (*footprint > mem_peak)
+        mem_peak = *footprint;
+}
+
+static void mem_line(const char *why)
+{
+    uint64_t fp, left;
+    mem_now(&fp, &left);
+    fprintf(stderr, "ios_mem %s footprint=%llu MB peak=%llu MB left=%llu MB limit~%llu MB\n", why,
+        (unsigned long long)(fp >> 20), (unsigned long long)(mem_peak >> 20),
+        (unsigned long long)(left >> 20), (unsigned long long)((fp + left) >> 20));
+}
+
+/* 0 when [base, base+len) could be held at exactly that address (then let go). */
+static kern_return_t va_try(uint64_t base, uint64_t len)
+{
+    vm_address_t a = (vm_address_t)base;
+    kern_return_t kr = vm_allocate(mach_task_self(), &a, (vm_size_t)len, VM_FLAGS_FIXED);
+    if (kr == KERN_SUCCESS)
+        vm_deallocate(mach_task_self(), a, (vm_size_t)len);
+    return kr;
+}
+
+static void mem_start_report(void)
+{
+    uint64_t ram = 0;
+    size_t sz = sizeof ram;
+    sysctlbyname("hw.memsize", &ram, &sz, NULL, 0);
+    fprintf(stderr, "ios_mem page=%lu ram=%llu MB\n", (unsigned long)vm_page_size,
+        (unsigned long long)(ram >> 20));
+    mem_line("start");
+    /* The NT tier's fixed provider bands (engine/nt_driver64.h): NT also needs
+     * the identity aperture and 4 KiB pages, so this only says whether the
+     * band addresses themselves are free here. */
+    static const uint64_t bands[5][2] = {
+        { 0x7e30000000ULL, 0x10000 }, { 0x7e40000000ULL, 0x10000 }, { 0x7e60000000ULL, 0x10000 },
+        { 0x7e80000000ULL, 0x10000 }, { 0x7f40000000ULL, 0x20000 } };
+    for (unsigned i = 0; i < 5; ++i) {
+        kern_return_t kr = va_try(bands[i][0], bands[i][1]);
+        fprintf(stderr, "ios_va nt_band 0x%llx: %s (kr=%d)\n", (unsigned long long)bands[i][0],
+            kr == KERN_SUCCESS ? "free" : "not available", kr);
+    }
+    /* How high one 16 KiB page can be held, in 256 MB steps from 0x7000000000
+     * (the memory probe measured in 4 GB steps: 508 GB held, 512 GB not). */
+    uint64_t top = 0;
+    unsigned refused = 0;
+    for (uint64_t a = 0x7000000000ULL; a < 0x8000000000ULL; a += 0x10000000ULL) {
+        if (va_try(a, vm_page_size) == KERN_SUCCESS)
+            top = a;
+        else
+            ++refused;
+    }
+    fprintf(stderr, "ios_va highest_page_held=0x%llx refused=%u of 256 (256 MB steps from 0x7000000000)\n",
+        (unsigned long long)top, refused);
+}
+
+static void mem_pressure_watch(void)
+{
+    dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0,
+        DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL, dispatch_get_main_queue());
+    if (!src)
+        return;
+    dispatch_source_set_event_handler(src, ^{
+        unsigned long level = dispatch_source_get_data(src);
+        mem_line(level & DISPATCH_MEMORYPRESSURE_CRITICAL ? "pressure=critical" :
+                 level & DISPATCH_MEMORYPRESSURE_WARN ? "pressure=warn" : "pressure=normal");
+    });
+    dispatch_resume(src); /* kept for the app's life */
+}
+
+/* A first dxvk.conf in the app's folder when there is none (an existing one,
+ * the player's own, is never touched; DXVK reads ./dxvk.conf). */
+static void dxvk_conf_default(void)
+{
+    struct stat st;
+    if (getenv("DXVK_CONFIG_FILE") || !lstat("dxvk.conf", &st) || errno != ENOENT)
+        return;
+    FILE *f = fopen("dxvk.conf", "wx");
+    if (!f)
+        return;
+    fputs("# Written once by the app; edit or delete it (a new one is written only when none is here).\n"
+          "dxvk.enableStateCache = True\n"
+          "dxvk.numCompilerThreads = 3\n"
+          "dxgi.maxFrameRate = 60\n"
+          "dxgi.maxFrameLatency = 2\n"
+          "d3d11.samplerAnisotropy = 8\n", f);
+    fclose(f);
+    fprintf(stderr, "ios_dxvk_conf written\n");
+}
+
 static int fail(const char *what)
 {
     fprintf(stderr, "ios_driver_stop %s\n", what);
@@ -202,7 +314,12 @@ static int app_main(int argc, char **argv)
     setenv("SE64_NATIVE_D3D11", "1", 0);
     setenv("SE64_NATIVE_DXGI", "1", 0);
     setenv("SE64_HOST_THREAD_STACK_MB", "256", 0);
+    /* MoltenVK: let Metal compile pipelines on all cores (iOS 16.4+). */
+    setenv("MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION", "1", 0);
     load_env_file("se64.env");
+    mem_start_report();
+    mem_pressure_watch();
+    dxvk_conf_default();
 
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
     SDL_SetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "2");
@@ -263,11 +380,17 @@ static int app_main(int argc, char **argv)
      * with the main thread asleep UIKit holds touches back for seconds (the
      * Raze port's lesson). */
     open_controllers();
+    CFAbsoluteTime next_mem = CFAbsoluteTimeGetCurrent() + 30.0;
     while (!__atomic_load_n(&driver_done, __ATOMIC_ACQUIRE)) {
         SDL_PumpEvents();
         open_controllers();
         CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.004, false);
+        if (CFAbsoluteTimeGetCurrent() >= next_mem) {
+            mem_line("play");
+            next_mem = CFAbsoluteTimeGetCurrent() + 30.0;
+        }
     }
+    mem_line("exit");
     pthread_join(thread, NULL);
     SDL_DestroyWindow(window);
     SDL_Quit();
