@@ -106,6 +106,30 @@ body_done:
     # Insert helpers immediately before a declaration, after existing registry
     # globals; avoids moving/shadowing providers or changing dispatch pointers.
     driver=once(driver,'static int dispatch(SeCpu*,uint64_t);',helper+'\nstatic int dispatch(SeCpu*,uint64_t);')
+    # No-JIT strict prefix stop. The JIT ends the cold prefix at the CALL
+    # [WaitForSingleObject] INFINITE at 0x140d02bd7 (set_prefix_stop); without
+    # the JIT the bundle runs that call for real while main still holds the
+    # main-first turn. The same stop is made at the import instead: only when
+    # the JIT is absent (probed==-1), before the strict prefix ends, and only for
+    # the CALL at 0x140d02bd7 (ff 15 rel32, 6 bytes: return address 0x140d02bdd).
+    # The CALL's push is undone, so the state is the JIT stop's: rip=0x140d02bd7,
+    # rsp as before the CALL, error SE_TARGET. The main continuation dispatches
+    # c.rip, which the bundle enters as a label of its owner body (find_label),
+    # and so makes the call again. With the JIT loaded the first test fails and
+    # nothing else is read or written.
+    driver=once(driver,'static int child_wait_object(SeCpu*c){\n',
+                'static int child_prefix_stop_nojit64(SeCpu*c);\nstatic int child_wait_object(SeCpu*c){\n'
+                ' if(child_prefix_stop_nojit64(c))return c->error;\n')
+    driver=once(driver,'/* Optional bounded dispatch evidence. Native TLS only; no guest-state writes. */\n',
+                'static int child_prefix_stop_nojit64(SeCpu*c){\n'
+                ' if(__atomic_load_n(&child_jit_handle64.probed,__ATOMIC_ACQUIRE)!=-1||child_after_strict_prefix||main_continuation_active)return 0;\n'
+                ' int saved=c->error;uint64_t ret=se_load(c,c->r[4],8);if(c->error){c->error=saved;return 0;}\n'
+                ' if(ret!=UINT64_C(0x140d02bdd))return 0;\n'
+                ' c->r[4]+=8;c->rip=UINT64_C(0x140d02bd7);c->error=SE_TARGET;\n'
+                ' fprintf(stderr,"nojit_prefix_stop rip=0x140d02bd7 rsp=0x%llx steps=%llu depth=%u\\n",(unsigned long long)c->r[4],(unsigned long long)c->steps,c->call_depth);\n'
+                ' return 1;\n'
+                '}\n'
+                '/* Optional bounded dispatch evidence. Native TLS only; no guest-state writes. */\n')
     anchor='default:if(child_dispatch_armed)fprintf(stderr,"unresolved_original_dispatch '
     hook='''default:{
  if(!main_continuation_active){int jit_rc=0;if(child_try_jit64(c,target,&jit_rc))return jit_rc;}
