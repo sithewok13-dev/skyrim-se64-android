@@ -41,6 +41,7 @@
 #include <sys/sysctl.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -253,8 +254,22 @@ static int app_main(int argc, char **argv)
     char docs[2048];
     if (!home || snprintf(docs, sizeof docs, "%s/Documents", home) >= (int)sizeof docs || chdir(docs))
         return fail("The app's Documents folder is not available.");
-    if (!freopen("se64-driver-log.txt", "a", stderr))
-        fprintf(stdout, "stderr not redirected: %s\n", strerror(errno));
+    /* stderr into the log. Not freopen: it closes stderr even when the open
+     * fails, and every later line would then go to a closed stream. The log
+     * is opened first and put on fd 2 only when it opened; otherwise stderr
+     * stays as it was (the device console). */
+    {
+        int fd = open("se64-driver-log.txt", O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (fd < 0)
+            fprintf(stdout, "stderr not redirected: %s\n", strerror(errno));
+        else {
+            if (fd != STDERR_FILENO) {
+                if (dup2(fd, STDERR_FILENO) < 0)
+                    fprintf(stdout, "stderr not redirected: %s\n", strerror(errno));
+                close(fd);
+            }
+        }
+    }
     setvbuf(stderr, NULL, _IOLBF, 0);
     fprintf(stderr, "ios_driver_start documents=%s\n", docs);
 
