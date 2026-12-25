@@ -20,7 +20,13 @@
  * run folder, as the Linux rig's run/: Game-image.bin, Game-input.bin and the
  * output native.bin; Game/ holds the game's Data. An optional se64.env there
  * sets the driver's environment (KEY=VALUE lines, # comments), as Android's
- * se64.env does. stderr goes to se64-driver-log.txt there. */
+ * se64.env does. stderr goes to se64-driver-log.txt there.
+ *
+ * The game app (SkyrimSE): the player's own game folder goes into Game/
+ * there; at start ios_game_setup.c makes the run folder's files from it
+ * (Game-image.bin from their SkyrimSE.exe, the DirectX redist images from
+ * its CABs, source-file.bin) or says in an alert what is missing. The
+ * converted game is the app's SkyrimCode framework (SE64_BODY_BUNDLE). */
 #define SDL_MAIN_HANDLED 1
 #include <SDL.h>
 #include <SDL_vulkan.h>
@@ -31,6 +37,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+#include "ios_game_setup.h"
 
 int se64_driver_main(int argc, char **argv);
 void se_native_sdl_ios_adopt_window(void *window);
@@ -92,6 +100,59 @@ static int app_main(int argc, char **argv)
         fprintf(stdout, "stderr not redirected: %s\n", strerror(errno));
     setvbuf(stderr, NULL, _IOLBF, 0);
     fprintf(stderr, "ios_driver_start documents=%s\n", docs);
+
+    /* The run folder from the player's own files (first start), or an alert
+     * saying what is missing and where it goes. */
+    {
+        static char msg[8192];
+        int ready = se64_ios_game_setup(msg, sizeof msg);
+        fflush(stderr);
+        if (ready != 0) {
+            SDL_Init(SDL_INIT_VIDEO);
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Skyrim: game files needed", msg, NULL);
+            SDL_Quit();
+            return 1;
+        }
+    }
+
+    /* The converted game: the app's SkyrimCode framework. */
+    {
+        char fw[2048] = "", body[2304];
+        CFURLRef url = CFBundleCopyPrivateFrameworksURL(CFBundleGetMainBundle());
+        if (url) {
+            CFURLGetFileSystemRepresentation(url, true, (UInt8 *)fw, sizeof fw);
+            CFRelease(url);
+        }
+        snprintf(body, sizeof body, "%s/SkyrimCode.framework/SkyrimCode", fw);
+        if (!fw[0] || access(body, R_OK)) {
+            fprintf(stderr, "ios_body_missing %s\n", body);
+            return fail("The app is incomplete: its SkyrimCode framework is missing.");
+        }
+        setenv("SE64_BODY_BUNDLE", body, 0);
+    }
+
+    /* The driver profile of the Android launcher (se64_main.c) and the
+     * Linux rig (run.sh): only the bundle runs game code (no JIT, no
+     * NT tier on iOS). */
+    {
+        static const char *const profile[][2] = {
+            {"SE64_BODY_BUNDLE_STRICT", "1"}, {"SE64_JIT_LIB", "/nonexistent"}, {"SE64_NT_LIB", "/nonexistent"},
+            {"SE64_FRAME_PNG_EVERY", "0"}, {"SE64_DRIVER_FAST", "1"}, {"SE64_QUIET_D3D11", "1"},
+            {"SE64_TURN_QUANTUM", "262144"}, {"SE64_CHILD_DISPATCH", "1"}, {"SE64_MAIN_CONTINUE", "1"},
+            {"SE64_MAIN_FULL_STACK", "1"}, {"SE64_D3D11_SINGLE_VIEWPORT", "1"}, {"SE64_D3D11_SINGLE_VIEWPORT_PROBE", "1"},
+            {"SE64_CHILD_MS", "1000"}, {"SE64_MAIN_STEPS", "1000000000000000"}, {"SE64_MAIN_CALL_LIMIT", "2048"},
+            {"SE64_CHILD_STEPS", "1000000000000000"}, {"SE64_CHILD_CALL_LIMIT", "2048"}, {"SE64_BODY_DIAGNOSTIC", "1"},
+            {"SE64_DISPATCH_TRACE", "1"}, {"SE64_HEAP_ARENA", "1"}, {"SE64_HOST_POINTER_OUTSIDE", "1"},
+            {"SE64_BODY_FAST", "1"}, {"SE64_PREFS_PROFILE", "default"}, {"SE64_REVERB_PROFILE", "approximate"},
+        };
+        for (unsigned i = 0; i < sizeof profile / sizeof profile[0]; ++i)
+            setenv(profile[i][0], profile[i][1], 0);
+        char path[2304];
+        snprintf(path, sizeof path, "%s/redist-d3dx9_42.image", docs);
+        setenv("SE64_REDIST_D3DX9_42_IMAGE", path, 0);
+        snprintf(path, sizeof path, "%s/redist-x3daudio1_7.image", docs);
+        setenv("SE64_REDIST_X3DAUDIO1_7_IMAGE", path, 0);
+    }
 
     /* Defaults first, se64.env may override them. */
     setenv("SE64_IOS_WINDOW", "1", 0);
