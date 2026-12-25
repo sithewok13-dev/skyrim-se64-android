@@ -9,7 +9,11 @@
  * SeXInputShm64 the driver maps from SE64_INPUT_SHM, engine/input/
  * xinput_shm64.h). Quick save / quick load (F5 / F9) and the pause menu (Esc)
  * are keys, which the view sends as SDL key events (the driver's DirectInput
- * keyboard reads them). The look goes in as the right stick (default) or as
+ * keyboard reads them). A tap on SAVE or LOAD opens the game's own pause menu
+ * at its SAVE / LOAD row (Esc, then d-pad steps down the list; the rows are
+ * SE64_TOUCH_SAVE_ROW / SE64_TOUCH_LOAD_ROW, default 1 and 2), and the next
+ * tap opens the Save or Load screen (SE64_TOUCH_SAVE_OPEN=1: at once); only
+ * a finished 0.3 s hold quick saves or loads. The look goes in as the right stick (default) or as
  * mouse counts (SE64_TOUCH_LOOK=mouse).
  *
  * Two layouts: PLAY (the game) and MENUS (the game's own menus, driven as a
@@ -74,7 +78,7 @@ enum { ST_LOOK_STICK = 0, ST_LOOK_MOUSE = 1 };
 enum {
     ST_KIND_PAD,       /* pad bits while held (at least ST_MIN_PRESS) */
     ST_KIND_TRIGGER,   /* LT or RT full while held */
-    ST_KIND_QUICK,     /* SAVE / LOAD: a 0.3 s hold with a ring */
+    ST_KIND_QUICK,     /* SAVE / LOAD: tap = the pause menu at SAVE / LOAD, a 0.3 s hold (ring) = quick save / load */
     ST_KIND_MENU,      /* tap = pause menu, 0.45 s hold = the tray */
     ST_KIND_MODE,      /* PLAY <-> MENUS */
     ST_KIND_TRAY       /* tray rows: tap, and 0.45 s hold where it has one */
@@ -132,6 +136,9 @@ typedef struct {
     float look_dz;             /* right stick: the game's dead zone, made up */
     float mouse_per_pt;        /* mouse counts per point of drag */
     int menu_sends_start;      /* MENU's tap sends Start instead of Esc */
+    /* SAVE / LOAD taps: the game's pause menu (as MENU's tap), then d-pad steps
+     * down its list to the SAVE / LOAD row (0 = no steps), then A if *_open. */
+    int save_row, load_row, save_open;
     int settings_dirty;        /* the view saves and clears it */
     /* state */
     int layout;
@@ -157,6 +164,8 @@ typedef struct {
     SkyrimPad touch_pad, phys_pad, out;
     int menu_stick;                 /* MENUS: finger index of the slow drag */
     float menu_lx, menu_ly;
+    /* SAVE / LOAD taps' steps still to come */
+    double step_at[8]; uint16_t step_bits[8]; int step_n;
     /* keys */
     int keyq_sc[ST_KEYQ], keyq_down[ST_KEYQ], keyq_n;
     double key_up_at[3]; int key_up_sc[3];
@@ -178,6 +187,8 @@ typedef struct {
 #define ST_REPEAT_FIRST 0.40
 #define ST_REPEAT_NEXT 0.15
 #define ST_DPAD_PULSE 0.12
+#define ST_STEP_FIRST 0.70           /* SAVE / LOAD tap: the pause menu's first d-pad step */
+#define ST_STEP_NEXT 0.25
 
 void SkyrimTouch_Init(SkyrimTouch *t);
 /* Screen size and the safe area's insets, points. Lays the buttons out. */

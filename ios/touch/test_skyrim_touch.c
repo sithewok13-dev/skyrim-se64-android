@@ -136,11 +136,46 @@ int main(void)
     CHECK(pad()->ly == 32767 && pad()->buttons == ST_PAD_LB, "sprint forward: ly %d buttons 0x%x", pad()->ly, pad()->buttons);
     up(8, 200, 240); bup(9, ST_SPRINT); tick(0.3);
 
-    /* SAVE: a 0.3 s hold sends F5 (down, then up), a tap nothing. */
+    /* SAVE: a tap = the pause menu (Esc) and one d-pad step down to its SAVE
+     * row, never F5 or A; a 0.3 s hold sends F5 (down, then up). */
     int sc[8], dn[8], n;
     drain_keys();
-    tapb(10, ST_SAVE); tick(0.3);
-    CHECK(keys(sc, dn) == 0, "SAVE tap sends nothing");
+    tapb(10, ST_SAVE);
+    n = keys(sc, dn);
+    CHECK(n == 1 && sc[0] == ST_KEY_ESCAPE && dn[0] == 1 && T.layout == ST_LAYOUT_MENUS, "SAVE tap: Esc down, menu controls (n %d)", n);
+    {
+        int downs = 0, was_d = 0, a_seen = 0;
+        for (int i = 0; i < 120; ++i) { tick(1.0 / 60); int on = !!(pad()->buttons & ST_PAD_DDOWN); downs += on && !was_d; was_d = on; a_seen |= !!(pad()->buttons & ST_PAD_A); }
+        n = keys(sc, dn);
+        CHECK(downs == 1 && !a_seen, "SAVE tap: one DDOWN, no A (downs %d, A %d)", downs, a_seen);
+        CHECK(n == 1 && sc[0] == ST_KEY_ESCAPE && dn[0] == 0, "SAVE tap: Esc up, no F5 (n %d)", n);
+    }
+    tapb(10, ST_MODE); tick(0.2);
+    /* LOAD tap: two steps; with save_open, A after them. */
+    T.save_open = 1; drain_keys();
+    tapb(10, ST_LOAD);
+    {
+        int downs = 0, was_d = 0, as = 0, was_a = 0; double first_a = 0;
+        for (int i = 0; i < 120; ++i) {
+            tick(1.0 / 60);
+            int on = !!(pad()->buttons & ST_PAD_DDOWN); downs += on && !was_d; was_d = on;
+            int a = !!(pad()->buttons & ST_PAD_A); if (a && !was_a) { ++as; if (!first_a) first_a = now; } was_a = a;
+            if (a) CHECK(downs == 2, "A only after both steps (downs %d)", downs);
+        }
+        CHECK(downs == 2 && as == 1, "LOAD tap, open on: two DDOWN then A (downs %d, A %d)", downs, as);
+    }
+    drain_keys(); T.save_open = 0;
+    tapb(10, ST_MODE); tick(0.2);
+    /* LOAD's tap does nothing while SAVE is held. */
+    bdown(9, ST_SAVE); tapb(10, ST_LOAD);
+    move(9, T.b[ST_SAVE].x, T.b[ST_SAVE].y + 100); up(9, T.b[ST_SAVE].x, T.b[ST_SAVE].y + 100); tick(0.05);  /* SAVE slid off: nothing either */
+    {
+        int downs = 0;
+        for (int i = 0; i < 90; ++i) { tick(1.0 / 60); downs += !!(pad()->buttons & ST_PAD_DDOWN); }
+        n = keys(sc, dn);
+        CHECK(downs == 0 && n == 0, "LOAD tap while SAVE held: nothing (downs %d, keys %d)", downs, n);
+    }
+    T.layout = ST_LAYOUT_PLAY; SkyrimTouch_Layout(&T);
     bdown(10, ST_SAVE); tick(0.2);
     CHECK(T.b[ST_SAVE].ring > 0.5f && T.b[ST_SAVE].ring < 1.0f, "SAVE ring %.2f", T.b[ST_SAVE].ring);
     CHECK(keys(sc, dn) == 0, "SAVE: nothing before 0.3 s");

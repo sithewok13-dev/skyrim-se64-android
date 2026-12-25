@@ -458,6 +458,14 @@ void SkyrimTouchView_Attach(void *sdl_window)
     if (look && !strcmp(look, "mouse")) g_touch.look_source = ST_LOOK_MOUSE;
     const char *menu = getenv("SE64_TOUCH_MENU");
     if (menu && !strcmp(menu, "start")) g_touch.menu_sends_start = 1;
+    /* SAVE / LOAD taps: which row of the pause menu's list (d-pad steps from
+     * the top) and whether to press A there (se64.env; see SkyrimTouch.h). */
+    const char *row = getenv("SE64_TOUCH_SAVE_ROW");
+    if (row && *row >= '0' && *row <= '6' && !row[1]) g_touch.save_row = *row - '0';
+    row = getenv("SE64_TOUCH_LOAD_ROW");
+    if (row && *row >= '0' && *row <= '6' && !row[1]) g_touch.load_row = *row - '0';
+    const char *open = getenv("SE64_TOUCH_SAVE_OPEN");
+    if (open && !strcmp(open, "1")) g_touch.save_open = 1;
     const char *full = getenv("SE64_TOUCH_LOOK_FULL");
     if (full && atof(full) > 50) g_touch.look_full = (float)atof(full);
     const char *dz = getenv("SE64_TOUCH_LOOK_DZ");
@@ -465,8 +473,9 @@ void SkyrimTouchView_Attach(void *sdl_window)
     g_view = [[SkyrimTouchView alloc] initWithFrame:host.bounds];
     [host addSubview:g_view];
     [host bringSubviewToFront:g_view];
-    fprintf(stderr, "ios_touch overlay on: look %s, menu key %s\n",
-            g_touch.look_source == ST_LOOK_MOUSE ? "mouse" : "right stick", g_touch.menu_sends_start ? "Start" : "Esc");
+    fprintf(stderr, "ios_touch overlay on: look %s, menu key %s, SAVE row %d, LOAD row %d, open %d\n",
+            g_touch.look_source == ST_LOOK_MOUSE ? "mouse" : "right stick", g_touch.menu_sends_start ? "Start" : "Esc",
+            g_touch.save_row, g_touch.load_row, g_touch.save_open);
 }
 
 void SkyrimTouchView_Release(void)

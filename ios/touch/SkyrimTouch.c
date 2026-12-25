@@ -95,6 +95,8 @@ void SkyrimTouch_Init(SkyrimTouch *t)
     t->mouse_per_pt = 2.0f;
     t->stick_finger = -1;
     t->menu_stick = -1;
+    t->save_row = 1;   /* the System list as it opens: QUICKSAVE, SAVE, LOAD, ... (to check on the device) */
+    t->load_row = 2;
     struct { int id, kind; uint16_t bits; const char *label; } defs[] = {
         { ST_ATTACK, ST_KIND_TRIGGER, 0, "ATTACK" },
         { ST_BLOCK, ST_KIND_TRIGGER, 0, "BLOCK" },
@@ -461,6 +463,35 @@ static void menu_tap(SkyrimTouch *t)
     t->haptic = 1;
 }
 
+/* SAVE / LOAD tap: the game's own pause menu (its System page, where SAVE and
+ * LOAD are), the d-pad stepped down to that row, and A if save_open. A tap
+ * never saves or loads by itself: with save_open off (the default) the row is
+ * only lit, and the player's next tap (A) opens the Save or Load screen. */
+static void quick_tap(SkyrimTouch *t, int b)
+{
+    int rows = b == ST_SAVE ? t->save_row : t->load_row;
+    if (rows < 0) rows = 0;
+    if (rows > 6) rows = 6;
+    if (t->menu_sends_start) pulse(t, ST_PAD_START, ST_MIN_PRESS);
+    else key_tap(t, ST_KEY_ESCAPE);
+    set_layout(t, ST_LAYOUT_MENUS);
+    t->step_n = 0;
+    double at = t->now + ST_STEP_FIRST;
+    for (int i = 0; i < rows; ++i, at += ST_STEP_NEXT) { t->step_at[t->step_n] = at; t->step_bits[t->step_n++] = ST_PAD_DDOWN; }
+    if (t->save_open && rows > 0) { t->step_at[t->step_n] = at; t->step_bits[t->step_n++] = ST_PAD_A; }
+    toast(t, b == ST_SAVE ? (t->save_open ? "Save" : "Save: tap to open it") : (t->save_open ? "Load" : "Load: tap to open it"));
+    t->haptic = 1;
+}
+
+static int save_finger_down(const SkyrimTouch *t)
+{
+    for (int i = 0; i < ST_MAX_TOUCHES; ++i) {
+        const SkyrimTouchFinger *f = &t->f[i];
+        if (f->active && f->owner == ST_OWN_BUTTON && f->button == ST_SAVE && !f->cancelled) return 1;
+    }
+    return 0;
+}
+
 static void finger_end(SkyrimTouch *t, SkyrimTouchFinger *f, int cancelled)
 {
     int fi = (int)(f - t->f);
@@ -485,6 +516,8 @@ static void finger_end(SkyrimTouch *t, SkyrimTouchFinger *f, int cancelled)
                 else menu_tap(t);
             } else if (b->kind == ST_KIND_TRAY && !f->hold_done)
                 tray_tap(t, f->button);
+            else if (b->kind == ST_KIND_QUICK && !f->hold_done && !(f->button == ST_LOAD && save_finger_down(t)))
+                quick_tap(t, f->button);          /* SAVE wins a tie: LOAD's tap does nothing while SAVE is held */
         }
         t->dirty++;
         break;
@@ -528,6 +561,7 @@ void SkyrimTouch_CancelAll(SkyrimTouch *t, double now)
         if (t->f[i].active) SkyrimTouch_Cancel(t, t->f[i].id, now);
     memset(t->press_until, 0, sizeof t->press_until);
     t->trig_until[0] = t->trig_until[1] = 0;
+    t->step_n = 0;
     t->look_vx = t->look_vy = t->look_acc_x = t->look_acc_y = 0;
 }
 
@@ -633,6 +667,13 @@ void SkyrimTouch_Tick(SkyrimTouch *t, double now, float gyro_yaw, float gyro_pit
             pulse(t, (uint16_t)f->dir_bits, ST_DPAD_PULSE);
             f->next_repeat = now + ST_REPEAT_NEXT;
         }
+    }
+    /* SAVE / LOAD taps' d-pad steps (and A), in order. */
+    while (t->step_n > 0 && now >= t->step_at[0]) {
+        pulse(t, t->step_bits[0], t->step_bits[0] == ST_PAD_A ? ST_MIN_PRESS : ST_DPAD_PULSE);
+        memmove(t->step_at, t->step_at + 1, sizeof t->step_at[0] * (size_t)(t->step_n - 1));
+        memmove(t->step_bits, t->step_bits + 1, sizeof t->step_bits[0] * (size_t)(t->step_n - 1));
+        t->step_n--;
     }
     /* Keys let go. */
     for (int i = 0; i < 3; ++i)
