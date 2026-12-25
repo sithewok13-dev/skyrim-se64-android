@@ -298,6 +298,16 @@ int main(void)
     bdown(36, ST_ATTACK); down(37, 200, 300); move(37, 250, 300); tick(0.1);
     SkyrimTouch_CancelAll(&T, now); tick(1.0 / 60);
     CHECK(pad()->rt == 0 && pad()->lx == 0 && pad()->buttons == 0, "cancel all: idle");
+    /* ... and a held key gets its key-up at once (a quick save's F5 mid-press). */
+    drain_keys();
+    bdown(38, ST_SAVE); tick(0.32);
+    n = keys(sc, dn);
+    CHECK(n == 1 && sc[0] == ST_KEY_F5 && dn[0] == 1, "F5 down before going away (n %d)", n);
+    SkyrimTouch_CancelAll(&T, now); SkyrimTouch_ReleaseKeys(&T);
+    n = keys(sc, dn);
+    CHECK(n == 1 && sc[0] == ST_KEY_F5 && dn[0] == 0, "release keys: F5 up at once (n %d)", n);
+    tick(0.3);
+    CHECK(keys(sc, dn) == 0, "no second key-up later");
 
     /* Settings clamp. */
     T.look_step = 99; T.sens_step = -1; T.gyro = 7; T.opacity = 0.03f;

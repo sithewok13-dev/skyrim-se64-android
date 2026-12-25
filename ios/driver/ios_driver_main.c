@@ -242,6 +242,46 @@ static void dxvk_conf_default(void)
     fprintf(stderr, "ios_dxvk_conf written\n");
 }
 
+/* The app going away and coming back (SDL_APP_WILLENTERBACKGROUND, sent as
+ * UIKit says the app resigns active, and SDL_APP_DIDENTERFOREGROUND). iOS
+ * refuses GPU work from an app in the background: Metal fails it, MoltenVK
+ * reports the device lost and DXVK can't go on. So the game stops drawing
+ * first: this watch runs on the main thread inside UIKit's own call (SDL
+ * calls event watches as the event is pushed), lets every touch and held
+ * key go (the pad goes neutral), then closes the D3D11 bridge's gate
+ * (se_d3d11_ios_background64 in libse64_d3d11_guest_bridge: the game's next
+ * D3D11 call, its next Present at the latest, waits there) and waits, up to
+ * 1.5 s for the calls inside to finish and 1.5 s for the GPU to go idle.
+ * Coming back opens the gate. The events still reach the queue, so the
+ * driver's input code sees them as before (it drops the input focus). */
+typedef int (*IosBackgroundFn)(int on, unsigned wait_ms);
+static IosBackgroundFn ios_background;
+static int app_away;
+
+static int app_events(void *unused, SDL_Event *e)
+{
+    (void)unused;
+    if (e->type == SDL_APP_WILLENTERBACKGROUND) {
+        if (__atomic_exchange_n(&app_away, 1, __ATOMIC_ACQ_REL))
+            return 1;
+        fprintf(stderr, "ios_app away: touches let go, the game's drawing pauses\n");
+        SkyrimTouchView_Release();
+        if (ios_background) {
+            int rc = ios_background(1, 1500);
+            fprintf(stderr, "ios_app away: pause rc=%d\n", rc);
+        } else
+            fprintf(stderr, "ios_app away: no pause in the D3D11 bridge (an older bridge): the game keeps drawing\n");
+        mem_line("away");
+    } else if (e->type == SDL_APP_DIDENTERFOREGROUND) {
+        if (!__atomic_exchange_n(&app_away, 0, __ATOMIC_ACQ_REL))
+            return 1;
+        if (ios_background)
+            ios_background(0, 0);
+        fprintf(stderr, "ios_app back: the game draws again\n");
+    }
+    return 1;
+}
+
 /* The window's Metal view (its CAMetalLayer), made here on the main thread
  * at start-up, before the driver thread exists, and before the touch overlay
  * goes over it. SDL makes that view when a Vulkan surface is made for the
@@ -415,6 +455,9 @@ static int app_main(int argc, char **argv)
         fprintf(stderr, "ios_sdl_init_failed %s\n", SDL_GetError());
         return fail("SDL could not start.");
     }
+    ios_background = (IosBackgroundFn)dlsym(RTLD_DEFAULT, "se_d3d11_ios_background64");
+    fprintf(stderr, "ios_background pause %s\n", ios_background ? "found in the D3D11 bridge" : "not found (an older bridge)");
+    SDL_AddEventWatch(app_events, NULL);
     SDL_Window *window = SDL_CreateWindow("Skyrim", 0, 0, 0, 0,
         SDL_WINDOW_FULLSCREEN | SDL_WINDOW_BORDERLESS | SDL_WINDOW_ALLOW_HIGHDPI |
         SDL_WINDOW_VULKAN | SDL_WINDOW_SHOWN);

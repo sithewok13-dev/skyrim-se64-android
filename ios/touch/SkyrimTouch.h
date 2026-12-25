@@ -188,6 +188,9 @@ void SkyrimTouch_Move(SkyrimTouch *t, long id, float x, float y, double now);
 void SkyrimTouch_Up(SkyrimTouch *t, long id, float x, float y, double now);
 void SkyrimTouch_Cancel(SkyrimTouch *t, long id, double now);
 void SkyrimTouch_CancelAll(SkyrimTouch *t, double now);
+/* Keys pressed and not yet let go (a SAVE/LOAD hold's F5 / F9, MENU's Esc)
+ * are let go now: their key-ups go into the queue (the app going away). */
+void SkyrimTouch_ReleaseKeys(SkyrimTouch *t);
 /* Once a frame. gyro_yaw / gyro_pitch: radians the phone turned since the
  * last tick (+yaw = turn right, +pitch = tilt up), 0 without a gyro. */
 void SkyrimTouch_Tick(SkyrimTouch *t, double now, float gyro_yaw, float gyro_pitch);

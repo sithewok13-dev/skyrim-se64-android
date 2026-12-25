@@ -149,8 +149,11 @@ int SkyrimTouchView_Prepare(void)
 - (void)resign
 {
     SkyrimTouch_CancelAll(&g_touch, CACurrentMediaTime());
+    SkyrimTouch_ReleaseKeys(&g_touch);
+    SkyrimTouch_SetPhysicalPad(&g_touch, NULL);
     SkyrimTouch_Tick(&g_touch, CACurrentMediaTime(), 0, 0);
     [self publish];
+    [self sendKeys];
 }
 
 /* ---- touches ---- */
@@ -261,6 +264,23 @@ static int16_t axis(float v)
     SkyrimTouchBridge_Publish(SkyrimTouch_Pad(&g_touch), w / 2, h / 2);
 }
 
+/* The core's keys as SDL key events (the driver's DirectInput keyboard). */
+- (void)sendKeys
+{
+    int sc, down;
+    while (SkyrimTouch_PopKey(&g_touch, &sc, &down)) {
+        SDL_Event e;
+        memset(&e, 0, sizeof e);
+        e.type = down ? SDL_KEYDOWN : SDL_KEYUP;
+        e.key.state = down ? SDL_PRESSED : SDL_RELEASED;
+        e.key.windowID = g_window ? SDL_GetWindowID(g_window) : 0;
+        e.key.keysym.scancode = (SDL_Scancode)sc;
+        e.key.keysym.sym = SDL_GetKeyFromScancode((SDL_Scancode)sc);
+        e.key.timestamp = SDL_GetTicks();
+        SDL_PushEvent(&e);
+    }
+}
+
 - (void)frame:(CADisplayLink *)link
 {
     double now = CACurrentMediaTime();
@@ -280,18 +300,7 @@ static int16_t axis(float v)
     SkyrimTouch_Tick(&g_touch, now, yaw, pitch);
     [self publish];
 
-    int sc, down;
-    while (SkyrimTouch_PopKey(&g_touch, &sc, &down)) {
-        SDL_Event e;
-        memset(&e, 0, sizeof e);
-        e.type = down ? SDL_KEYDOWN : SDL_KEYUP;
-        e.key.state = down ? SDL_PRESSED : SDL_RELEASED;
-        e.key.windowID = g_window ? SDL_GetWindowID(g_window) : 0;
-        e.key.keysym.scancode = (SDL_Scancode)sc;
-        e.key.keysym.sym = SDL_GetKeyFromScancode((SDL_Scancode)sc);
-        e.key.timestamp = SDL_GetTicks();
-        SDL_PushEvent(&e);
-    }
+    [self sendKeys];
     int dx, dy;
     if (SkyrimTouch_PopMouse(&g_touch, &dx, &dy)) {
         SDL_Event e;
@@ -458,4 +467,10 @@ void SkyrimTouchView_Attach(void *sdl_window)
     [host bringSubviewToFront:g_view];
     fprintf(stderr, "ios_touch overlay on: look %s, menu key %s\n",
             g_touch.look_source == ST_LOOK_MOUSE ? "mouse" : "right stick", g_touch.menu_sends_start ? "Start" : "Esc");
+}
+
+void SkyrimTouchView_Release(void)
+{
+    if (g_view)
+        [g_view resign];
 }

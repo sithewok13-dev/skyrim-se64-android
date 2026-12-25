@@ -531,6 +531,15 @@ void SkyrimTouch_CancelAll(SkyrimTouch *t, double now)
     t->look_vx = t->look_vy = t->look_acc_x = t->look_acc_y = 0;
 }
 
+void SkyrimTouch_ReleaseKeys(SkyrimTouch *t)
+{
+    for (int i = 0; i < 3; ++i)
+        if (t->key_up_sc[i]) {
+            if (t->keyq_n < ST_KEYQ) { t->keyq_sc[t->keyq_n] = t->key_up_sc[i]; t->keyq_down[t->keyq_n] = 0; t->keyq_n++; }
+            t->key_up_sc[i] = 0;
+        }
+}
+
 void SkyrimTouch_SetPadConnected(SkyrimTouch *t, int connected)
 {
     connected = !!connected;

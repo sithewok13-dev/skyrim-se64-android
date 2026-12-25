@@ -14,6 +14,10 @@ int SkyrimTouchView_Prepare(void);
 /* On the main thread, once the SDL window exists: puts the overlay over the
  * game's view and starts its display link. */
 void SkyrimTouchView_Attach(void *sdl_window);
+/* On the main thread, as the app goes away (SDL_APP_WILLENTERBACKGROUND):
+ * every touch lets go, held keys get their key-ups, and the pad the driver
+ * reads goes neutral (a controller's too, until it is read again). */
+void SkyrimTouchView_Release(void);
 #ifdef __cplusplus
 }
 #endif

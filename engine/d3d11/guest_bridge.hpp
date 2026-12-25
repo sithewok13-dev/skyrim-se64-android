@@ -1138,6 +1138,8 @@ public:
   for(int k=(int)kinds-1;k>=0;--k)while(objects[k].references){--objects[k].references;objects[k].native->Release();}}
  int set_mapping(const SeD3D11GuestMapping&m){if(any_mapped()||!m.check||!m.publish||!m.revoke)return SE_TARGET;mapping=m;dd_map_ready=0;return SE_OK;}
  bool live()const{if(any_window())return true;for(const auto&o:objects)if(o.references)return true;return false;}
+ /* Added (iOS): the native device (slot 0) for the app's background pause (guest_bridge_api.cpp). */
+ ID3D11Device*ios_device()const{return static_cast<ID3D11Device*>(objects[0].native);}
  /* SE64_D3D11_SINGLE_VIEWPORT: unset/empty = strict default. "1" = documented
   * single-viewport profile for the game driver on GPUs without Vulkan
   * multiViewport: the native backend's multiViewport device requirement is
