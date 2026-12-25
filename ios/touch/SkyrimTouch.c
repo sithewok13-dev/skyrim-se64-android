@@ -128,6 +128,7 @@ void SkyrimTouch_Init(SkyrimTouch *t)
         { ST_T_GYRO, ST_KIND_TRAY, 0, "GYRO" },
         { ST_T_OPACITY, ST_KIND_TRAY, 0, "OPACITY" },
         { ST_T_FPS, ST_KIND_TRAY, 0, "FPS" },
+        { ST_T_KEYS, ST_KIND_TRAY, 0, "KEYS" },
     };
     for (unsigned i = 0; i < sizeof defs / sizeof defs[0]; ++i) {
         set_button(&t->b[defs[i].id], defs[i].kind, defs[i].label);
@@ -176,8 +177,8 @@ void SkyrimTouch_Layout(SkyrimTouch *t)
 
     /* MENU's tray: a row under the top row, ending under MENU. */
     float rr = 22 * s, ty = yt + rt + 12 * s + rr, tp = 2 * rr + 10 * s;
-    int tray[] = { ST_T_FPS, ST_T_OPACITY, ST_T_GYRO, ST_T_SENS, ST_T_LOOK };
-    for (int i = 0; i < 5; ++i) {
+    int tray[] = { ST_T_KEYS, ST_T_FPS, ST_T_OPACITY, ST_T_GYRO, ST_T_SENS, ST_T_LOOK };
+    for (int i = 0; i < 6; ++i) {
         SkyrimTouchButton *b = &t->b[tray[i]];
         place(b, R - rr - i * tp, ty, rr); b->shown = t->tray_open;
     }
@@ -436,6 +437,13 @@ static void tray_tap(SkyrimTouch *t, int b)
         t->slider_open = !t->slider_open; break;
     case ST_T_FPS:
         t->fps_shown = !t->fps_shown; break;
+    case ST_T_KEYS:              /* the iOS keyboard: its keys go to the game (names, the console) */
+        t->keyboard_toggle = 1;
+        t->tray_open = t->slider_open = 0; SkyrimTouch_Layout(t);
+        toast(t, t->keyboard_shown ? "Keyboard hidden" : "Keyboard: its keys go to the game");
+        t->haptic = 1;
+        labels(t); t->dirty++;
+        return;
     }
     t->settings_dirty = 1; t->haptic = 1;
     labels(t); t->dirty++;

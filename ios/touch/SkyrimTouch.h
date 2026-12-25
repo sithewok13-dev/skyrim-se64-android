@@ -66,7 +66,7 @@ enum {
     /* both */
     ST_MODE, ST_SAVE, ST_LOAD, ST_MENU,
     /* MENU's tray */
-    ST_T_LOOK, ST_T_SENS, ST_T_GYRO, ST_T_OPACITY, ST_T_FPS,
+    ST_T_LOOK, ST_T_SENS, ST_T_GYRO, ST_T_OPACITY, ST_T_FPS, ST_T_KEYS,
     ST_BUTTON_COUNT
 };
 
@@ -145,6 +145,8 @@ typedef struct {
     int hidden;                /* a controller is in use: nothing drawn */
     int pad_connected;
     int tray_open, slider_open;
+    int keyboard_toggle;       /* the tray's KEYS was tapped: the view shows / hides the iOS keyboard and clears it */
+    int keyboard_shown;        /* the view says whether the iOS keyboard is up (KEYS lit) */
     float slider_x, slider_y, slider_w;
     SkyrimTouchButton b[ST_BUTTON_COUNT];
     SkyrimTouchFinger f[ST_MAX_TOUCHES];

@@ -6,7 +6,8 @@
  * through SkyrimTouchBridge (the XInput pad file), its keys (F5, F9, Esc) and
  * mouse counts as SDL events. A real controller (GameController framework)
  * hides the overlay until the next touch and is merged into the same pad.
- * Settings are kept in NSUserDefaults. */
+ * The tray's KEYS shows SDL's iOS keyboard, whose keys go to the game as
+ * SDL key events. Settings are kept in NSUserDefaults. */
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <CoreMotion/CoreMotion.h>
@@ -301,6 +302,16 @@ static int16_t axis(float v)
     [self publish];
 
     [self sendKeys];
+    /* The tray's KEYS: SDL's own iOS keyboard. Its keys come in as SDL key
+     * events (letters, digits, Return, Backspace; shift for capitals), which
+     * the driver's DirectInput keyboard reads, as the game's text boxes do. */
+    if (g_touch.keyboard_toggle) {
+        g_touch.keyboard_toggle = 0;
+        if (SDL_IsTextInputActive()) SDL_StopTextInput(); else SDL_StartTextInput();
+        fprintf(stderr, "ios_touch keyboard %s\n", SDL_IsTextInputActive() ? "on" : "off");
+    }
+    int kb = g_window && SDL_IsScreenKeyboardShown(g_window);
+    if (kb != g_touch.keyboard_shown) { g_touch.keyboard_shown = kb; g_touch.dirty++; }
     int dx, dy;
     if (SkyrimTouch_PopMouse(&g_touch, &dx, &dy)) {
         SDL_Event e;
@@ -393,7 +404,7 @@ static UIColor *gold(CGFloat a) { return [UIColor colorWithRed:1 green:0.75 blue
         [hint drawAtPoint:CGPointMake(t->inset_l + 16, t->h - t->inset_b - 30) withAttributes:at];
     }
     if (t->tray_open) {
-        const SkyrimTouchButton *l = &t->b[ST_T_LOOK], *r = &t->b[ST_T_FPS];
+        const SkyrimTouchButton *l = &t->b[ST_T_LOOK], *r = &t->b[ST_T_KEYS];
         CGRect box = CGRectMake(l->x - l->r - 8, l->y - l->r - 8, r->x - l->x + l->r + r->r + 16, l->r * 2 + 16);
         [[UIColor colorWithWhite:0.08 alpha:0.85] setFill];
         [[UIBezierPath bezierPathWithRoundedRect:box cornerRadius:16] fill];
@@ -408,6 +419,7 @@ static UIColor *gold(CGFloat a) { return [UIColor colorWithRed:1 green:0.75 blue
         if (i == ST_MODE && t->layout == ST_LAYOUT_MENUS) lit = YES;
         if (i == ST_MENU && t->tray_open) lit = YES;
         if (i == ST_T_FPS && t->fps_shown) lit = YES;
+        if (i == ST_T_KEYS && t->keyboard_shown) lit = YES;
         if (i == ST_T_OPACITY && t->slider_open) lit = YES;
         if (i == ST_T_GYRO && t->gyro != ST_GYRO_OFF) lit = YES;
         /* OPACITY: every control follows it, MENU too; the tray's rows stay at full. */

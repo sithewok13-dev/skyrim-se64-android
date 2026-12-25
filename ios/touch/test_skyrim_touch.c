@@ -244,6 +244,13 @@ int main(void)
     CHECK(T.settings_dirty, "saved on lift");
     bdown(23, ST_T_OPACITY); tick(0.5); bup(23, ST_T_OPACITY); tick(0.05);
     CHECK(fabsf(T.opacity - 1.0f) < 1e-6f, "OPACITY hold = 100%%");
+    /* KEYS: asks the view for the iOS keyboard and closes the tray. */
+    T.keyboard_toggle = 0;
+    tapb(24, ST_T_KEYS);
+    CHECK(T.keyboard_toggle == 1 && !T.tray_open, "KEYS: keyboard asked for, tray closed");
+    T.keyboard_toggle = 0;
+    bdown(17, ST_MENU); tick(0.5); bup(17, ST_MENU); tick(0.1);
+    CHECK(T.tray_open && T.b[ST_T_KEYS].shown, "tray open again, KEYS shown");
     /* A touch off the tray closes it and does nothing else. */
     bdown(24, ST_ATTACK); tick(0.05);
     CHECK(!T.tray_open && pad()->rt == 0, "touch off the tray: closed, no attack (rt %d)", pad()->rt);
