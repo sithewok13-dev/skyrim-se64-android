@@ -31,6 +31,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/syscall.h>
+#include "ios_select64.h" /* Added (iOS): Linux-only calls, one name each */
 
 typedef struct {
     pthread_mutex_t lock;
@@ -47,11 +48,19 @@ typedef struct {
 static SeMainAff64 se64_mainaff64 = {PTHREAD_MUTEX_INITIALIZER, 0, 0, 0, 0, 0, 0, NULL, 0, 0};
 
 static int se64_mainaff_set64(long tid, const uint64_t *m) {
+#if defined(__APPLE__)
+    /* Added (iOS): no thread can be pinned there. Refused outright (ENOTSUP,
+     * logged once per mask) rather than accepted: an accepted pin that reads
+     * back as every CPU would be re-applied and logged on every 5 s poll. */
+    (void)tid; (void)m;
+    return ENOTSUP;
+#else
     return syscall(SYS_sched_setaffinity, (pid_t)tid, sizeof *m, m) < 0 ? errno : 0;
+#endif
 }
 static int se64_mainaff_get64(long tid, uint64_t *m) {
     *m = 0;
-    return syscall(SYS_sched_getaffinity, (pid_t)tid, sizeof *m, m) < 0 ? errno : 0;
+    return SE64_OS_SCHED_GETAFFINITY((pid_t)tid, sizeof *m, m) < 0 ? errno : 0;
 }
 static unsigned long long se64_mainaff_mask_u64(const uint64_t *m) {
     return (unsigned long long)*m; /* masks = plain 64-bit words, cpus 0..63, raw syscalls */
@@ -144,7 +153,7 @@ static void se64_mainaff_capture_tid64(SeMainAff64 *s, long tid) {
     if (!s->main_tid && tid > 0 && !se64_mainaff_get64(tid, &s->full)) s->main_tid = tid;
     pthread_mutex_unlock(&s->lock);
 }
-static void se64_mainaff_capture64(void) { se64_mainaff_capture_tid64(&se64_mainaff64, (long)syscall(SYS_gettid)); }
+static void se64_mainaff_capture64(void) { se64_mainaff_capture_tid64(&se64_mainaff64, (long)SE64_OS_GETTID()); }
 
 /* one poll with explicit switch path (NULL = removed). Returns 1 if the state changed. */
 /* root (O25): 1 when a class of the SE64_CORE_PLAN text ("cls:set[,set..][;|,]cls:set", set = n | a-b,

@@ -17,8 +17,12 @@
 #define SE64_UT_DIAG64_H
 #include "ultratf/ut_core64.h"
 #include "../ios_select64.h" /* Added (iOS): Linux-only calls, one name each */
+#if defined(__APPLE__)
+#include <mach/mach.h> /* Added (iOS): vm_read_overwrite */
+#else
 #include <sys/syscall.h>
 #include <sys/uio.h>
+#endif
 
 static SeUtCensus64 se64_ut_census64;
 static int se64_ut_on64;
@@ -43,8 +47,16 @@ static void se64_ut_record64(SeCpu *c, uint64_t target, int cls, unsigned reason
     if (c) {
         f.rip = c->rip; f.rsp = c->r[4];
         uint64_t ra = 0;
+#if defined(__APPLE__)
+        /* Added (iOS): no process_vm_readv; vm_read_overwrite on this task is the same fault-safe self
+         * read (an unmapped or unreadable stack slot gives an error instead of a fault). Diagnostics only:
+         * the game sees nothing; the log line shows ret=0 when the slot cannot be read, as on Linux. */
+        vm_size_t got = 0;
+        f.ret_ok = vm_read_overwrite(mach_task_self(), (vm_address_t)c->r[4], (vm_size_t)8, (vm_address_t)(uintptr_t)&ra, &got) == KERN_SUCCESS && got == 8;
+#else
         struct iovec l = {&ra, 8}, r = {(void *)(uintptr_t)c->r[4], 8};
         f.ret_ok = syscall(SYS_process_vm_readv, (long)getpid(), &l, 1L, &r, 1L, 0L) == 8; /* EFAULT-safe self read */
+#endif
         f.ret = f.ret_ok ? ra : 0;
     }
     uint64_t total = 0;

@@ -11,6 +11,7 @@
 #include <string.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#include "ios_select64.h" /* Added (iOS): Linux-only calls, one name each */
 
 enum { SE_NATIVE_CPU_MAX64=1024, SE_NATIVE_MASK_WORDS64=1024/(8*sizeof(unsigned long)) };
 typedef struct { unsigned long word[SE_NATIVE_MASK_WORDS64]; } SeNativeMask64;
@@ -71,10 +72,10 @@ static inline void se_native_sched_apply64(const SeNativeSched64*v,const SeNativ
  }
 }
 static inline int se_native_sched_getmask64(void*unused,SeNativeMask64*m){
- (void)unused;memset(m,0,sizeof(*m));return syscall(SYS_sched_getaffinity,0,sizeof(*m),m)<0?errno:0;
+ (void)unused;memset(m,0,sizeof(*m));return SE64_OS_SCHED_GETAFFINITY(0,sizeof(*m),m)<0?errno:0;
 }
 static inline int se_native_sched_setmask64(void*unused,const SeNativeMask64*m){
- (void)unused;return syscall(SYS_sched_setaffinity,0,sizeof(*m),m)<0?errno:0;
+ (void)unused;return SE64_OS_SCHED_SETAFFINITY(0,sizeof(*m),m)<0?errno:0;
 }
 static inline int se_native_sched_getattr64(void*unused,SeNativeAttr64*a){
  (void)unused;memset(a,0,sizeof(*a));
@@ -102,15 +103,15 @@ static inline void se_native_sched_mask_print64(FILE*f,const SeNativeMask64*m){
 static inline void se_native_sched_once64(void){
  static __thread int done;if(done)return;done=1;
  int saved=errno;const char*cpus=getenv("SE64_NATIVE_CPUS"),*clamp=getenv("SE64_NATIVE_UCLAMP_MIN");
- {const char*plan=getenv("SE64_CORE_PLAN");if(plan&&*plan&&cpus){fprintf(stderr,"se64_native_sched tid=%ld SE64_NATIVE_CPUS ignored: SE64_CORE_PLAN owns affinity\n",(long)syscall(SYS_gettid));cpus=NULL;}}
+ {const char*plan=getenv("SE64_CORE_PLAN");if(plan&&*plan&&cpus){fprintf(stderr,"se64_native_sched tid=%ld SE64_NATIVE_CPUS ignored: SE64_CORE_PLAN owns affinity\n",(long)SE64_OS_GETTID());cpus=NULL;}}
  if(cpus||clamp){
   SeNativeSched64 v;int rc=se_native_sched_parse64(&v,cpus,clamp);
-  if(rc)fprintf(stderr,"se64_native_sched tid=%ld parse_rc=%d\n",(long)syscall(SYS_gettid),rc);
+  if(rc)fprintf(stderr,"se64_native_sched tid=%ld parse_rc=%d\n",(long)SE64_OS_GETTID(),rc);
   else{
    SeNativeSchedOps64 ops={NULL,se_native_sched_getmask64,se_native_sched_setmask64,se_native_sched_getattr64,se_native_sched_setattr64};
    SeNativeSchedResult64 r;se_native_sched_apply64(&v,&ops,&r);
    flockfile(stderr);
-   fprintf(stderr,"se64_native_sched tid=%ld cpus=%s affinity_rc=%d read_rc=%d effective=",(long)syscall(SYS_gettid),cpus?cpus:"inherit",r.affinity_rc,r.affinity_read_rc);
+   fprintf(stderr,"se64_native_sched tid=%ld cpus=%s affinity_rc=%d read_rc=%d effective=",(long)SE64_OS_GETTID(),cpus?cpus:"inherit",r.affinity_rc,r.affinity_read_rc);
    if(v.affinity&&!r.affinity_read_rc)se_native_sched_mask_print64(stderr,&r.after);else fputs("unqueried",stderr);
    fprintf(stderr," uclamp_requested=%s clamp_rc=%d clamp_read_rc=%d min=%u max=%u policy=%u nice=%d\n",clamp?clamp:"inherit",r.clamp_rc,r.clamp_read_rc,r.attr_after.util_min,r.attr_after.util_max,r.attr_after.policy,r.attr_after.nice);
    funlockfile(stderr);

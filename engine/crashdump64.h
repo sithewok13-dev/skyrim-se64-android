@@ -22,12 +22,23 @@
 #endif
 #include <signal.h>
 #include "ios_select64.h" /* Added (iOS): Linux-only calls, one name each */
+#if defined(__APPLE__)
+/* Added (iOS): <ucontext.h> needs _XOPEN_SOURCE on Apple; the type is in <sys/ucontext.h> (pulled in by
+ * ios_compat64.h through ios_select64.h). No <link.h>: the module table comes from dyld. */
+#include <sys/ucontext.h>
+#include <fcntl.h>
+#include <mach-o/dyld.h>
+#include <mach-o/loader.h>
+#else
 #include <ucontext.h>
 #include <fcntl.h>
 #include <link.h>
+#endif
 #include <string.h>
 #include <stdlib.h>
+#if !defined(__APPLE__)
 #include <sys/prctl.h>
+#endif
 #include <sys/mman.h>
 #include <errno.h>
 #include <time.h>
@@ -85,6 +96,55 @@ static int se_cd_r32(uint64_t a, uint32_t *v) { return se_cd_copy64(v, a, 4); }
 static int se_cd_readable64(uint64_t a) { uint8_t b; return se_cd_copy64(&b, a, 1) == 0; }
 
 /* ---- module table ---- */
+#if defined(__APPLE__)
+/* Added (iOS): dyld's image list instead of dl_iterate_phdr. Each image's range is the span of its
+ * LC_SEGMENT_64 segments (slid; __PAGEZERO left out); base is the slide, so "name+offset" is the
+ * image's own link-time address, as base = dlpi_addr gives on Linux (feed it to atos -o <image>).
+ * The app's own images (not in the dyld shared cache) are listed first, so the 128 slots go to them
+ * before the hundreds of system libraries. */
+#ifndef MH_DYLIB_IN_CACHE
+#define MH_DYLIB_IN_CACHE 0x80000000u
+#endif
+static int se_cd_image64(uint32_t i, int *n, int want_cache) {
+    if (*n >= SE_CD_MODS64) return 1;
+    const struct mach_header *h = _dyld_get_image_header(i);
+    if (!h || h->magic != MH_MAGIC_64) return 0;
+    if (!!(h->flags & MH_DYLIB_IN_CACHE) != want_cache) return 0;
+    uint64_t slide = (uint64_t)_dyld_get_image_vmaddr_slide(i), lo = UINT64_MAX, hi = 0;
+    const uint8_t *first = (const uint8_t *)h + sizeof(struct mach_header_64), *lc = first;
+    for (uint32_t k = 0; k < h->ncmds; ++k) {
+        const struct load_command *c = (const struct load_command *)lc;
+        if ((uint64_t)(lc - first) + sizeof *c > h->sizeofcmds) break; /* stay inside the load commands */
+        if (c->cmdsize < sizeof *c || (uint64_t)(lc - first) + c->cmdsize > h->sizeofcmds) break;
+        if (c->cmd == LC_SEGMENT_64 && c->cmdsize >= sizeof(struct segment_command_64)) {
+            const struct segment_command_64 *sg = (const struct segment_command_64 *)lc;
+            if (sg->vmsize && strncmp(sg->segname, "__PAGEZERO", sizeof sg->segname) != 0) {
+                uint64_t a = sg->vmaddr + slide, e = a + sg->vmsize;
+                if (a < lo) lo = a;
+                if (e > hi) hi = e;
+            }
+        }
+        lc += c->cmdsize;
+    }
+    if (hi <= lo) return 0;
+    SeCdModule64 *m = &se_cd_mods64[*n]; m->lo = lo; m->hi = hi; m->base = slide;
+    const char *name = _dyld_get_image_name(i);
+    if (!name || !name[0]) name = "[exe]";
+    const char *slash = strrchr(name, '/'); if (slash && slash[1]) name = slash + 1;
+    size_t k = 0; while (name[k] && k < sizeof m->name - 1) { m->name[k] = name[k]; ++k; } m->name[k] = 0;
+    ++*n; return 0;
+}
+static void se_cd_refresh64(void) {
+    static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&gate);
+    int n = 0; se_cd_mod_count64 = 0;
+    uint32_t count = _dyld_image_count();
+    for (int pass = 0; pass < 2; ++pass)
+        for (uint32_t i = 0; i < count; ++i) if (se_cd_image64(i, &n, pass)) break;
+    __atomic_store_n(&se_cd_mod_count64, n, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&gate);
+}
+#else
 static int se_cd_phdr64(struct dl_phdr_info *info, size_t size, void *opaque) {
     (void)size; int *n = (int *)opaque;
     if (*n >= SE_CD_MODS64) return 1;
@@ -107,6 +167,7 @@ static void se_cd_refresh64(void) {
     __atomic_store_n(&se_cd_mod_count64, n, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&gate);
 }
+#endif
 /* /proc/self/maps fallback for code mapped after the last refresh */
 static int se_cd_maps64(uint64_t pc) {
     int fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC); if (fd < 0) return 0;
@@ -242,7 +303,20 @@ static void se_cd_handler64(int sig, siginfo_t *info, void *ctx) {
         for (int i = 0; i < 100 && __atomic_load_n(&se_cd_busy64, __ATOMIC_ACQUIRE) == 1; ++i) { struct timespec t = {0, 20000000}; nanosleep(&t, NULL); }
     } else {
         ucontext_t *uc = (ucontext_t *)ctx; uint64_t x[31] = {0}, pc = 0, sp = 0, lr = 0; int nx = 0;
-#if defined(__aarch64__)
+#if defined(__APPLE__) && defined(__aarch64__)
+        /* Added (iOS): Darwin's uc_mcontext is a pointer (__ss.__x[0..28], __fp, __lr, __sp, __pc), read
+         * through the ios_compat64.h helpers; x29/x30 read as 0 where the thread state is opaque (arm64e). */
+        for (int i = 0; i < 31; ++i) { const uint64_t *r = se_compat_uc_reg(uc, (unsigned)i); x[i] = r ? *r : 0; }
+        pc = (uint64_t)se_compat_uc_pc(uc); sp = (uint64_t)se_compat_uc_sp(uc); lr = x[30]; nx = 31;
+#elif defined(__APPLE__) && defined(__x86_64__)
+        /* Added (iOS simulator on Intel): the same 16 registers, in the Linux order below. Not compiled by the
+         * CI check (its simulator target is arm64 only), so this branch is untested. */
+        const _STRUCT_X86_THREAD_STATE64 *ts = &uc->uc_mcontext->__ss;
+        x[0] = ts->__rax; x[1] = ts->__rcx; x[2] = ts->__rdx; x[3] = ts->__rbx; x[4] = ts->__rsp; x[5] = ts->__rbp; x[6] = ts->__rsi; x[7] = ts->__rdi;
+        x[8] = ts->__r8; x[9] = ts->__r9; x[10] = ts->__r10; x[11] = ts->__r11; x[12] = ts->__r12; x[13] = ts->__r13; x[14] = ts->__r14; x[15] = ts->__r15;
+        pc = ts->__rip; sp = x[4]; nx = 16;
+        if (se_cd_r64(sp, &lr)) lr = 0;
+#elif defined(__aarch64__)
         for (int i = 0; i < 31; ++i) x[i] = uc->uc_mcontext.regs[i];
         pc = uc->uc_mcontext.pc; sp = uc->uc_mcontext.sp; lr = x[30]; nx = 31;
 #elif defined(__x86_64__)
@@ -252,7 +326,11 @@ static void se_cd_handler64(int sig, siginfo_t *info, void *ctx) {
         if (se_cd_r64(sp, &lr)) lr = 0; /* x86: [rsp] is the return address only at a call boundary */
 #endif
         uint64_t fault = info ? (uint64_t)(uintptr_t)info->si_addr : 0;
+#if defined(__APPLE__)
+        char name[17] = {0}; (void)se_compat_thread_name(name, sizeof name); /* Added (iOS): pthread_getname_np */
+#else
         char name[17] = {0}; prctl(PR_GET_NAME, name, 0, 0, 0);
+#endif
         se_cd_s64("SE64CRASH begin sig="); se_cd_u64((uint64_t)sig); se_cd_s64(" code="); se_cd_u64((uint64_t)(info ? (uint32_t)info->si_code : 0));
         se_cd_kv64("fault", fault); se_cd_s64(" tid="); se_cd_u64((uint64_t)SE64_OS_GETTID()); se_cd_s64(" thread="); se_cd_s64(name); se_cd_nl64();
         se_cd_s64("SE64CRASH pc="); se_cd_x64(pc); se_cd_s64(" "); se_cd_where64(pc);

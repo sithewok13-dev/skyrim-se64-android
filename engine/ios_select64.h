@@ -31,6 +31,13 @@
  *   SE64_OS_MUTEX_TIMEDLOCK(mutex, abs)
  *                               pthread_mutex_timedlock (CLOCK_REALTIME
  *                               deadline). Apple has none.
+ *   SE64_OS_SCHED_GETAFFINITY(tid, size, mask)
+ *   SE64_OS_SCHED_SETAFFINITY(tid, size, mask)
+ *                               syscall(SYS_sched_get/setaffinity, ...): bytes
+ *                               copied or 0, -1 and errno. iOS has no
+ *                               affinity: get reports every online CPU, set
+ *                               is checked and accepted without pinning
+ *                               (ios_compat64.h says exactly what happens).
  */
 #ifndef SE64_IOS_SELECT64_H
 #define SE64_IOS_SELECT64_H
@@ -44,6 +51,8 @@
 #define SE64_OS_COND_TIMEDWAIT_MONOTONIC(cond, mutex, abs) se_compat_cond_timedwait_monotonic(cond, mutex, abs)
 #define SE64_OS_CLOCK_NANOSLEEP(clock, flags, req, rem) se_compat_clock_nanosleep(clock, flags, req, rem)
 #define SE64_OS_MUTEX_TIMEDLOCK(mutex, abs) se_compat_mutex_timedlock(mutex, abs)
+#define SE64_OS_SCHED_GETAFFINITY(tid, size, mask) se_compat_sched_getaffinity((long)(tid), size, mask)
+#define SE64_OS_SCHED_SETAFFINITY(tid, size, mask) se_compat_sched_setaffinity((long)(tid), size, mask)
 #else
 /* The original Linux/Android calls, unchanged. */
 #define SE64_OS_GETTID() syscall(SYS_gettid)
@@ -53,6 +62,8 @@
 #define SE64_OS_COND_TIMEDWAIT_MONOTONIC(cond, mutex, abs) pthread_cond_timedwait(cond,mutex,abs)
 #define SE64_OS_CLOCK_NANOSLEEP(clock, flags, req, rem) clock_nanosleep(clock,flags,req,rem)
 #define SE64_OS_MUTEX_TIMEDLOCK(mutex, abs) pthread_mutex_timedlock(mutex,abs)
+#define SE64_OS_SCHED_GETAFFINITY(tid, size, mask) syscall(SYS_sched_getaffinity,tid,size,mask)
+#define SE64_OS_SCHED_SETAFFINITY(tid, size, mask) syscall(SYS_sched_setaffinity,tid,size,mask)
 #endif
 
 #endif /* SE64_IOS_SELECT64_H */

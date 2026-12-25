@@ -31,6 +31,9 @@
 #include "nt_import_table64.h" /* se64_import_lookup64: exact switch-routed import test (ntdiag) */
 #include "mainaff64.h"         /* R21 mainaff1: opt-in live main-thread affinity (run-dir switch se64.mainaff) */
 #include "nt_diag64.h"         /* R21 ntdiag: WHAT holds the turn (opt-in run-dir switch se64.ntdiag) */
+#if defined(__APPLE__)
+#include "ios_compat64.h"      /* Added (iOS): se_compat_alias, se_compat_page_size (no memfd on Apple) */
+#endif
 #ifndef MFD_CLOEXEC
 #define MFD_CLOEXEC 1U
 #endif
@@ -48,6 +51,10 @@ typedef struct { uint64_t base, len; uintptr_t host; } SeNtAlias64;
  * reservation later; a band that cannot be reserved keeps NT off for the whole process (decided before arming). */
 typedef struct { uint64_t base, len; int reserved; } SeNtBand64;
 /* (the former 0x7d.. post-prefix bands live at 0x3d.. inside the identity aperture: nt_driver_patch64.py) */
+/* iOS: these bands (0x7e30000000-0x7f40020000, about 505 GB up) and the identity cells lie above the default iOS
+ * user address limit (about 64 GB). They can only be reserved when the app has the
+ * com.apple.developer.kernel.extended-virtual-addressing entitlement; without it every band is unavailable, NT
+ * stays off for the whole process and the game runs on Tier-0 (slower, same results). */
 static SeNtBand64 se64_nt_bands64[] = {
     {UINT64_C(0x7e30000000), 0x10000, 0}, {UINT64_C(0x7e40000000), 0x10000, 0}, {UINT64_C(0x7e60000000), 0x10000, 0},
     {UINT64_C(0x7e80000000), 0x10000, 0}, {UINT64_C(0x7f40000000), 0x20000, 0}};
@@ -57,12 +64,23 @@ static void se64_nt_reserve_bands64(void) {
     int ok = 1;
     for (unsigned i = 0; i < sizeof se64_nt_bands64 / sizeof se64_nt_bands64[0]; ++i) {
         SeNtBand64 *b = &se64_nt_bands64[i];
+#if defined(__APPLE__)
+        /* Added (iOS): Darwin rejects the Linux MAP_FIXED_NOREPLACE value (0x100000) with EINVAL, so reserve with
+         * vm_allocate VM_FLAGS_FIXED (no replace) through se_compat_reserve_fixed. The bases and lengths are
+         * multiples of 16 KiB. errno is the helper's result (EEXIST taken, ENOMEM above the address limit). */
+        int err = se_compat_reserve_fixed(b->base, b->len);
+        if (err) {
+            ok = 0;
+            fprintf(stderr, "nt64_band_unavailable base=0x%llx len=0x%llx errno=%d\n", (unsigned long long)b->base, (unsigned long long)b->len, err);
+        } else b->reserved = 1;
+#else
         void *p = mmap((void *)(uintptr_t)b->base, (size_t)b->len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
         if (p == MAP_FAILED || (uintptr_t)p != b->base) {
             if (p != MAP_FAILED) munmap(p, (size_t)b->len);
             ok = 0;
             fprintf(stderr, "nt64_band_unavailable base=0x%llx len=0x%llx errno=%d\n", (unsigned long long)b->base, (unsigned long long)b->len, errno);
         } else b->reserved = 1;
+#endif
     }
     se64_nt_bands_state64 = ok ? 1 : -1;
     fprintf(stderr, "nt64_bands reserved=%d\n", ok);
@@ -186,6 +204,13 @@ static void se64_nt_bands_reexec_if_needed64(char **argv, int prebundle) {
     const char *rc = getenv("SE64_NT_REEXEC");
     int n = rc ? atoi(rc) : 0;
     if (n >= 4) { fprintf(stderr, "nt64_band_reexec gave_up tries=%d\n", n); return; }
+#if defined(__APPLE__)
+    /* Added (iOS): an app cannot re-exec itself and there is no /proc/self/exe; the reservation stays as it is
+     * (the bands taken stay unavailable, NT stays off) and no retry is made. */
+    (void)argv; (void)prebundle; (void)se64_nt_execv_fn64;
+    fprintf(stderr, "nt64_band_reexec unsupported_on_ios\n");
+    return;
+#else
     for (unsigned i = 0; i < sizeof se64_nt_bands64 / sizeof se64_nt_bands64[0]; ++i) {
         if (se64_nt_bands64[i].reserved) {
             munmap((void *)(uintptr_t)se64_nt_bands64[i].base, (size_t)se64_nt_bands64[i].len);
@@ -199,6 +224,7 @@ static void se64_nt_bands_reexec_if_needed64(char **argv, int prebundle) {
     fflush(stderr);
     se64_nt_execv_fn64("/proc/self/exe", argv);
     fprintf(stderr, "nt64_band_reexec execv_failed errno=%d\n", errno);
+#endif
 }
 /* ---- R21 se64-opus-bootload2: opt-in pre-bundle NT band reservation --------------------------
  * Default OFF (byte-identical to baseline). Enabled by SE64_EARLY_BANDS_FIRST=1 or run-dir
@@ -241,6 +267,60 @@ static SeNtAlias64 se64_nt_aliases64[64];
 static unsigned se64_nt_alias_count64, se64_nt_violations64;
 static pthread_mutex_t se64_nt_alias_gate64 = PTHREAD_MUTEX_INITIALIZER;
 
+#if defined(__APPLE__)
+/* Added (iOS): Apple has no memfd. The guest view is made with se_compat_alias (vm_remap of the host
+ * pages, shared, not copied), so guest and host addresses see the same bytes exactly as with the Linux
+ * memfd pair; the host pages stay where they are and are never touched (no copy, no fd). Mappings on
+ * iOS are 16 KiB pages, so the host and guest addresses must agree modulo 16 KiB and the alias covers
+ * whole 16 KiB pages; a band that does not qualify, or whose guest range is taken, fails closed exactly
+ * like the Linux path (logged as an identity violation by the caller, NT stays off for that band).
+ * The guest view is then made read-write explicitly (vm_remap would copy the host's current protection),
+ * as Linux maps it PROT_READ|PROT_WRITE; if that fails the guest range is left as fresh PROT_NONE memory and
+ * the alias fails closed (-5). The log's pages= counts 4 KiB units, as on Linux (len is whole 16 KiB pages).
+ * Unlike Linux, the host keeps its own anonymous mapping and the guest view shares its memory: code that
+ * later replaces that host range with fresh pages (vm64.h SE_VM_DISCARD_BY_REMAP, se_compat_discard_zero,
+ * se_compat_map_fixed) would split the two views, and the game would then read stale bytes at the identity
+ * address. This file does not guard against it; a later change should refuse such a discard for ranges
+ * listed in se64_nt_aliases64.
+ * What the game sees: nothing; no guest address, byte or result changes. */
+static int se64_nt_alias64(uint64_t base, uint64_t size, uint8_t *data) {
+    uintptr_t host = (uintptr_t)data;
+    const uint64_t pm = (uint64_t)se_compat_page_size() - 1;
+    if ((host & pm) != (base & pm) || !size || size > UINT64_MAX - pm || base > UINT64_MAX - pm - size) return -1;
+    uint64_t gpage = base & ~pm, hpage = host & ~(uintptr_t)pm;
+    uint64_t len = ((base + size + pm) & ~pm) - gpage;
+    pthread_mutex_lock(&se64_nt_alias_gate64);
+    for (unsigned i = 0; i < se64_nt_alias_count64; ++i) {
+        SeNtAlias64 *a = &se64_nt_aliases64[i];
+        if (gpage >= a->base && gpage + len <= a->base + a->len && hpage - a->host == gpage - a->base) {
+            pthread_mutex_unlock(&se64_nt_alias_gate64); return 0; /* re-map of an aliased band (e.g. per movie) */
+        }
+    }
+    if (se64_nt_alias_count64 >= 64) { pthread_mutex_unlock(&se64_nt_alias_gate64); return -2; }
+    /* Inside the identity aperture the owner must hand out the range first; in a band, replace our own
+     * reservation; outside both, the address must be free (no replace). */
+    int rc;
+    if (gpage + len <= SE64_NT_APERTURE_LIMIT64) {
+        void *own = se_identity_alloc64(gpage, len, PROT_READ | PROT_WRITE);
+        rc = own == MAP_FAILED ? EEXIST : se_compat_alias(gpage, hpage, len, 1);
+    } else if (se64_nt_in_band64(gpage, len)) {
+        rc = se_compat_alias(gpage, hpage, len, 1);
+    } else {
+        rc = se_compat_alias(gpage, hpage, len, 0);
+    }
+    if (!rc && mprotect((void *)(uintptr_t)gpage, (size_t)len, PROT_READ | PROT_WRITE)) {
+        int e = errno;
+        (void)se_compat_map_fixed(gpage, len, PROT_NONE); /* drop the view, keep the range held */
+        rc = e ? e : EACCES;
+    }
+    if (rc) { pthread_mutex_unlock(&se64_nt_alias_gate64); return -5; }
+    se64_nt_aliases64[se64_nt_alias_count64++] = (SeNtAlias64){gpage, len, hpage};
+    pthread_mutex_unlock(&se64_nt_alias_gate64);
+    fprintf(stderr, "nt64_identity_alias base=0x%llx size=0x%llx host=0x%llx pages=%llu\n", (unsigned long long)base,
+            (unsigned long long)size, (unsigned long long)host, (unsigned long long)(len >> 12));
+    return 0;
+}
+#else
 /* Alias [data, data+size) at guest address base. 0 = identity now available at base. */
 static int se64_nt_alias64(uint64_t base, uint64_t size, uint8_t *data) {
     uintptr_t host = (uintptr_t)data;
@@ -283,14 +363,25 @@ static int se64_nt_alias64(uint64_t base, uint64_t size, uint8_t *data) {
             (unsigned long long)size, (unsigned long long)host, (unsigned long long)(len >> 12));
     return 0;
 }
+#endif
 
 /* Publish-only cells (host never reads/writes them after publication): an identity copy is exact.
  * msvcp140 codecvt::id cell 0x70010014a0 (msvcp140_64.h: memset at init, then only published). */
 static int se64_nt_copy_cell64(uint64_t base, uint64_t size, const uint8_t *data) {
     if (base != UINT64_C(0x70010014a0) || size != 8) return -7;
+#if defined(__APPLE__)
+    /* Added (iOS): no MAP_FIXED_NOREPLACE on Darwin. Take the cell's whole host page (16 KiB) at its fixed address,
+     * failing if anything is there (se_compat_reserve_fixed, zero-filled), then make it read-write. The rest of
+     * that page reads as zeros, as the rest of the 4 KiB page does on Linux. Above the default address limit this
+     * needs the extended-virtual-addressing entitlement (see se64_nt_bands64); without it -8, the cell stays exempt. */
+    const uint64_t pm = (uint64_t)se_compat_page_size() - 1, gpage = base & ~pm;
+    if (se_compat_reserve_fixed(gpage, pm + 1)) return -8;
+    if (mprotect((void *)(uintptr_t)gpage, (size_t)(pm + 1), PROT_READ | PROT_WRITE)) { munmap((void *)(uintptr_t)gpage, (size_t)(pm + 1)); return -8; }
+#else
     uint64_t gpage = base & ~UINT64_C(4095);
     void *g = mmap((void *)(uintptr_t)gpage, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
     if (g == MAP_FAILED || (uintptr_t)g != gpage) return -8;
+#endif
     memcpy((void *)(uintptr_t)base, data, (size_t)size);
     fprintf(stderr, "nt64_identity_copy base=0x%llx size=%llu\n", (unsigned long long)base, (unsigned long long)size);
     return 0;

@@ -26,7 +26,11 @@
  *   se_compat_thread_pointer                     (__builtin_thread_pointer as a thread key)
  *   se_compat_footprint_bytes                    (/proc/self/status VmRSS)
  *   se_compat_uc_pc / _set_pc / _reg / _sp       (ucontext register access)
- * Not covered (see REPORT.md): membarrier, affinity, per-tid signals and
+ *   se_compat_sched_getaffinity / _setaffinity    (syscall SYS_sched_get/setaffinity;
+ *                                                 Apple only: iOS has no affinity)
+ *   se_compat_thread_cpu_port / _cpu_ns          (pthread_getcpuclockid for
+ *                                                 another thread; Apple only)
+ * Not covered (see REPORT.md): membarrier, per-tid signals and
  * priorities, dlopen of code, fork/exec, AAudio, AHardwareBuffer.
  */
 #ifndef SE64_IOS_COMPAT64_H
@@ -55,6 +59,8 @@
  * vm_size_t: 64-bit on LP64) and are used on every Apple target. */
 #include <Availability.h>
 #include <mach/task_info.h>
+#include <mach/thread_info.h> /* thread CPU time (se_compat_thread_cpu_ns) */
+#include <sys/sysctl.h>      /* online CPU count (se_compat_cpu_online) */
 /* No <sys/random.h>: the iOS SDK doesn't ship it; arc4random_buf comes
  * from <stdlib.h>. */
 #include <stdlib.h>
@@ -332,6 +338,83 @@ static inline uintptr_t se_compat_thread_pointer(void) {
     return (uintptr_t)__builtin_thread_pointer();
 #endif
 }
+
+/* ------------------------------------------------------------------ */
+/* CPU affinity and per-thread CPU time (Apple only)                   */
+/* ------------------------------------------------------------------ */
+#if defined(__APPLE__)
+/* iOS has no CPU affinity: an app can't pin a thread to a core or read
+ * which cores a thread may use (THREAD_AFFINITY_POLICY is only a grouping
+ * hint, ignored on iOS). These stand in for the raw Linux syscalls with
+ * the same calling convention (bytes copied or 0 on success, -1 and errno
+ * on failure), so callers keep their checks:
+ *   get: every thread's "mask" is all the CPUs online (hw.activecpu: the
+ *        performance and efficiency cores together), CPUs 0..n-1.
+ *   set: checked as Linux checks it (EINVAL if the mask has no online CPU,
+ *        EFAULT for a missing mask), then accepted without pinning; a read
+ *        back still shows every online CPU, so logs that compare the two
+ *        show the request was not applied. The thread's priority and QoS
+ *        are not touched: a Linux CPU number says nothing about which kind
+ *        of core it is on an iPhone.
+ * The tid is ignored (Linux 0 = the caller): it is the same for every
+ * thread. The Windows-side SetThreadAffinityMask (thread_misc64.h) never
+ * calls these: it only keeps its own 8-CPU book, on every platform. */
+static inline unsigned se_compat_cpu_online(void) {
+    int n = 0;
+    size_t len = sizeof n;
+    if (sysctlbyname("hw.activecpu", &n, &len, NULL, 0) || n < 1) {
+        long v = sysconf(_SC_NPROCESSORS_ONLN);
+        n = v > 0 ? (int)v : 1;
+    }
+    return (unsigned)n;
+}
+static inline long se_compat_sched_getaffinity(long tid, size_t size, void *mask) {
+    (void)tid;
+    unsigned n = se_compat_cpu_online();
+    size_t need = ((n + 63u) / 64u) * 8u; /* whole 64-bit words, as Linux reports */
+    if (!mask) { errno = EFAULT; return -1; }
+    if (size < need || (size & 7u)) { errno = EINVAL; return -1; }
+    memset(mask, 0, size);
+    unsigned char *b = (unsigned char *)mask;
+    for (unsigned i = 0; i < n; ++i) b[i / 8u] |= (unsigned char)(1u << (i % 8u));
+    return (long)need;
+}
+static inline long se_compat_sched_setaffinity(long tid, size_t size, const void *mask) {
+    (void)tid;
+    if (!mask) { errno = EFAULT; return -1; }
+    unsigned n = se_compat_cpu_online();
+    const unsigned char *b = (const unsigned char *)mask;
+    for (unsigned i = 0; i < n && i / 8u < size; ++i)
+        if (b[i / 8u] & (1u << (i % 8u))) return 0; /* accepted, not pinned */
+    errno = EINVAL;
+    return -1;
+}
+/* Linux pthread_getcpuclockid gives a clock another thread can read.
+ * Darwin's CLOCK_THREAD_CPUTIME_ID only reads the CALLING thread, so a
+ * thread that wants to be read by others hands over its mach port.
+ * The port gets its own send reference, kept for good: after the thread
+ * ends the name stays a dead name (never reused for another thread) and
+ * se_compat_thread_cpu_ns returns 0. MACH_PORT_NULL on failure. */
+static inline mach_port_t se_compat_thread_cpu_port(void) {
+    mach_port_t port = pthread_mach_thread_np(pthread_self());
+    if (port == MACH_PORT_NULL) return MACH_PORT_NULL;
+    if (mach_port_mod_refs(mach_task_self(), port, MACH_PORT_RIGHT_SEND, 1) != KERN_SUCCESS)
+        return MACH_PORT_NULL;
+    return port;
+}
+/* User + system CPU time of a thread of this process, in ns (microsecond
+ * steps); 0 when it can't be read (the thread ended, or no port), the
+ * same "not available" value a failed clock_gettime gives the callers. */
+static inline uint64_t se_compat_thread_cpu_ns(mach_port_t port) {
+    if (port == MACH_PORT_NULL) return 0;
+    thread_basic_info_data_t info;
+    mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
+    if (thread_info(port, THREAD_BASIC_INFO, (thread_info_t)&info, &count) != KERN_SUCCESS) return 0;
+    uint64_t us = (uint64_t)info.user_time.seconds * 1000000u + (uint64_t)info.user_time.microseconds
+                + (uint64_t)info.system_time.seconds * 1000000u + (uint64_t)info.system_time.microseconds;
+    return us * 1000u;
+}
+#endif /* __APPLE__ */
 
 /* ------------------------------------------------------------------ */
 /* Timed mutex lock and monotonic condition variables                  */

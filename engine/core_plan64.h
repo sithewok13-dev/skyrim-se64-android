@@ -36,6 +36,7 @@
 #ifndef SE64_CORE_PLAN64_H
 #define SE64_CORE_PLAN64_H
 #include "native_sched64.h"
+#include "ios_select64.h" /* Added (iOS): Linux-only calls, one name each */
 #include <dirent.h>
 #include <pthread.h>
 #include <time.h>
@@ -234,10 +235,10 @@ static inline unsigned se_core_sweep64(SeCoreState64*s,const SeCoreOps64*ops,lon
 
 /* ---- real operating-system ops --------------------------------------- */
 static inline int se_core_os_getmask64(void*u,long tid,SeNativeMask64*m){
- (void)u;memset(m,0,sizeof *m);return syscall(SYS_sched_getaffinity,(pid_t)tid,sizeof *m,m)<0?errno:0;
+ (void)u;memset(m,0,sizeof *m);return SE64_OS_SCHED_GETAFFINITY((pid_t)tid,sizeof *m,m)<0?errno:0;
 }
 static inline int se_core_os_setmask64(void*u,long tid,const SeNativeMask64*m){
- (void)u;return syscall(SYS_sched_setaffinity,(pid_t)tid,sizeof *m,m)<0?errno:0;
+ (void)u;return SE64_OS_SCHED_SETAFFINITY((pid_t)tid,sizeof *m,m)<0?errno:0;
 }
 static inline int se_core_os_list64(void*u,long*tids,unsigned max,unsigned*count){
  (void)u;DIR*d=opendir("/proc/self/task");if(!d)return errno?errno:EIO;
@@ -311,6 +312,14 @@ static inline void se_core_report64(FILE*out,const char*what,long tid,const char
 
 /* ---- process-wide wrappers ------------------------------------------- */
 static inline int se_core_plan_enabled64(void){
+#if defined(__APPLE__)
+ /* Added (iOS): the developer-only core plan is off on iOS, whatever
+  * SE64_CORE_PLAN says. iOS can't pin a thread to a core, and the sweeper
+  * that forgets ended threads lists /proc/self/task, which iOS lacks, so
+  * the thread registry would only grow until placing failed (ENOSPC
+  * after 512 threads). With the plan off nothing is placed or kept. */
+ return 0;
+#else
  SeCoreState64*s=&se_core_state64;
  pthread_mutex_lock(&s->lock);
  if(s->init_state!=2){
@@ -323,10 +332,11 @@ static inline int se_core_plan_enabled64(void){
   s->init_state=2;
  }
  int en=s->enabled;pthread_mutex_unlock(&s->lock);return en;
+#endif
 }
 static inline void*se_core_sweeper64(void*unused){
  (void)unused;SeCoreState64*s=&se_core_state64;const SeCoreOps64*ops=se_core_os_ops64();
- long self=(long)syscall(SYS_gettid);SeCoreResult64 r;
+ long self=(long)SE64_OS_GETTID();SeCoreResult64 r;
  se_core_place64(s,ops,self,SE_CORE_NATIVE64,&r);
  if(s->enabled)se_core_report64(stderr,"sweeper",self,"native",&r,1);
  int ms=se_core_sweep_ms64(&s->plan);
@@ -351,7 +361,7 @@ static inline void se_core_sweeper_start64(void){
 /* Place the CALLING thread. errno is preserved. No-op without a plan. */
 static inline void se_core_plan_thread64(int cls){
  if(!se_core_plan_enabled64())return;
- int saved=errno;SeCoreState64*s=&se_core_state64;long tid=(long)syscall(SYS_gettid);SeCoreResult64 r;
+ int saved=errno;SeCoreState64*s=&se_core_state64;long tid=(long)SE64_OS_GETTID();SeCoreResult64 r;
  if(se_core_place64(s,se_core_os_ops64(),tid,cls,&r)){
   pthread_mutex_lock(&s->lock);unsigned lg=s->logged<SE_CORE_LOG_MAX64?s->logged++:SE_CORE_LOG_MAX64;pthread_mutex_unlock(&s->lock);
   if(lg<SE_CORE_LOG_MAX64)se_core_report64(stderr,"place",tid,se_core_class_name64(cls),&r,1);
