@@ -10,6 +10,17 @@
 #include "directory64.h"
 #include "save_scope64.h"
 #include <stdio.h>
+#if defined(__APPLE__)
+/* Added (iOS): Darwin's struct stat names the POSIX.1-2008 timespec members
+ * st_atimespec / st_mtimespec / st_ctimespec (same struct timespec). Every
+ * file header that reads them includes this one first. */
+#include <sys/stat.h>
+#ifndef st_atim
+#define st_atim st_atimespec
+#define st_mtim st_mtimespec
+#define st_ctim st_ctimespec
+#endif
+#endif
 typedef struct{const SeFolders64*folders;const char*guest_cwd;}SeFileAttributes64;
 static inline int se_filetime_posix(int64_t seconds,long nanos,uint64_t*out){
  const int64_t epoch=INT64_C(11644473600);

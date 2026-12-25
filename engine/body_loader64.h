@@ -16,6 +16,9 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <limits.h> /* Added (iOS): PATH_MAX */
+#endif
 enum{SE_BODY_MODULES64=65536};
 typedef struct{uint64_t target;void*module;SeBodyEntry64 entry;int fd;}SeBodyLoaded64;
 typedef struct{
@@ -117,8 +120,25 @@ static inline int se_body_loader_resolve64(SeBodyLoader64*p,SeCpu*c,uint64_t tar
  if(se_tls_dlopen_safe64(fd)){fprintf(stderr,"body_static_tls_stop64 path=%s\n",module_path);close(fd);return -1;}
  /* Retain this fd for the DSO lifetime: reusing /proc/self/fd/N strings can
   * otherwise cause dlopen to return an earlier module with a different PC. */
+#if defined(__APPLE__)
+ /* Added (iOS): no /proc/self/fd, so this is NOT an fd-pinned load: dlopen
+  * opens the held fd's own path (F_GETPATH) again. Narrow the gap: the path
+  * must name the checked file (same device and inode) just before and just
+  * after dlopen, and dyld must not hand back an image already published (the
+  * reuse the comment above warns of). The manifest check below still ties the
+  * image to this row's target and hashes. iOS loads no unsigned bodies at all;
+  * a future body framework should load pre-signed bodies at fixed paths. */
+ char proc[PATH_MAX];struct stat seen;
+ if(fcntl(fd,F_GETPATH,proc)==-1||stat(proc,&seen)||seen.st_dev!=st.st_dev||seen.st_ino!=st.st_ino){close(fd);return -1;}
+#else
  char proc[64];snprintf(proc,sizeof(proc),"/proc/self/fd/%d",fd);
+#endif
  void*module=dlopen(proc,RTLD_NOW|RTLD_LOCAL);if(!module){fprintf(stderr,"body_dlopen_error64 %s\n",dlerror());close(fd);return -1;}
+#if defined(__APPLE__)
+ {int stale=stat(proc,&seen)||seen.st_dev!=st.st_dev||seen.st_ino!=st.st_ino;
+  for(unsigned i=0;!stale&&i<p->count;++i)stale=p->loaded[i].module==module;
+  if(stale){fprintf(stderr,"body_dlopen_stale64 path=%s\n",proc);dlclose(module);close(fd);return -1;}}
+#endif
  void*symbol=dlsym(module,"se_body_abi64");SeBodyAbiEntry64 manifest=NULL;memcpy(&manifest,&symbol,sizeof(manifest));
  symbol=dlsym(module,"se_body_entry64");SeBodyEntry64 entry=NULL;memcpy(&entry,&symbol,sizeof(entry));
  if(!manifest||!entry||!se_body_manifest_ok64(manifest(),target,image,runtime,source)){dlclose(module);close(fd);return -1;}

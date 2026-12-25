@@ -6,7 +6,13 @@
 #include <stdlib.h>
 #include <errno.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+/* Added (iOS): <ucontext.h> needs _XOPEN_SOURCE there; ios_compat64.h brings
+ * <sys/ucontext.h> and the Darwin register accessors (se_compat_uc_*). */
+#include "ios_compat64.h"
+#else
 #include <ucontext.h>
+#endif
 #include <stdio.h>
 /* Process owner, shared by main/child/native-provider DSOs. No static TLS
  * models: late dlopen after guest threads have started remains supported. */
@@ -352,21 +358,27 @@ static uintptr_t hw_ex_find(uintptr_t pc){
  return lo<t->n&&t->v[lo].pc==pc?t->v[lo].label:0;
 }
 static uintptr_t id_pc(void*raw){ucontext_t*u=raw;
-#if defined(__aarch64__)
+#if defined(__APPLE__)
+ (void)u;return se_compat_uc_pc(raw);
+#elif defined(__aarch64__)
  return u->uc_mcontext.pc;
 #else
  return (uintptr_t)u->uc_mcontext.gregs[REG_RIP];
 #endif
 }
 static void id_resume(void*raw,uintptr_t pc){ucontext_t*u=raw;
-#if defined(__aarch64__)
+#if defined(__APPLE__)
+ (void)u;se_compat_uc_set_pc(raw,pc);*se_compat_uc_reg(raw,0)=0;
+#elif defined(__aarch64__)
  u->uc_mcontext.pc=pc;u->uc_mcontext.regs[0]=0;
 #else
  u->uc_mcontext.gregs[REG_RIP]=(greg_t)pc;u->uc_mcontext.gregs[REG_RAX]=0;
 #endif
 }
 static void id_jump(void*raw,uintptr_t pc){ucontext_t*u=raw;
-#if defined(__aarch64__)
+#if defined(__APPLE__)
+ (void)u;se_compat_uc_set_pc(raw,pc);
+#elif defined(__aarch64__)
  u->uc_mcontext.pc=pc;
 #else
  u->uc_mcontext.gregs[REG_RIP]=(greg_t)pc;
@@ -395,7 +407,9 @@ static uintptr_t id_scalar_recovery(void*raw,siginfo_t*info,SeCpu**cpu){
 #undef SCALAR_CASE
  if(!resume||!info||info->si_code<=0)return 0;
  ucontext_t*u=raw;SeCpu*c;uint64_t address;
-#if defined(__aarch64__)
+#if defined(__APPLE__)
+ (void)u;c=(SeCpu*)(uintptr_t)*se_compat_uc_reg(raw,write?0:2);address=*se_compat_uc_reg(raw,1);
+#elif defined(__aarch64__)
  c=(SeCpu*)(uintptr_t)u->uc_mcontext.regs[write?0:2];address=u->uc_mcontext.regs[1];
 #else
  (void)write;c=(SeCpu*)(uintptr_t)u->uc_mcontext.gregs[REG_RDI];address=(uint64_t)u->uc_mcontext.gregs[REG_RSI];

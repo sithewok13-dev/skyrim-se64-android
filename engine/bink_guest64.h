@@ -18,6 +18,10 @@
 #include "bink1_native64.h"
 #include <time.h>
 #include <sys/stat.h>
+#if defined(__APPLE__)
+#include <fcntl.h>  /* Added (iOS): F_GETPATH */
+#include <limits.h>
+#endif
 enum{SE_BINK_HANDLE_BYTES=0x1000};
 typedef struct{
  uint64_t handle;/* guest address of the mapped handle region */
@@ -54,7 +58,13 @@ static inline int se_bink_open_import(SeCpu*c,SeBinkMovie64*m,const SeFolders64*
  if(fd<0)return c->error=SE_TARGET;
  {struct stat st;if(!leaf[0]||(!fstatat(fd,leaf,&st,0)&&S_ISDIR(st.st_mode))){close(fd);fprintf(stderr,"bink_open_missing path=%s directory\n",path);return se_crt_return(c,0);}}
  if(faccessat(fd,leaf,F_OK,0)&&errno==ENOENT){close(fd);fprintf(stderr,"bink_open_missing path=%s error=2\n",path);return se_crt_return(c,0);}
+#if defined(__APPLE__)
+ /* Added (iOS): no /proc there; F_GETPATH gives the folder's own path. */
+ char folder[PATH_MAX],native[PATH_MAX+262];
+ int written=fcntl(fd,F_GETPATH,folder)==-1?-1:snprintf(native,sizeof native,"%s/%s",folder,leaf);
+#else
  char native[320];int written=snprintf(native,sizeof native,"/proc/self/fd/%d/%s",fd,leaf);
+#endif
  SeBink1*movie=written>0&&(size_t)written<sizeof native?se_bink1_open(native):NULL;close(fd);
  if(!movie)return c->error=SE_TARGET;
  if(!se_bink1_width(movie)||!se_bink1_height(movie)||!se_bink1_frames(movie)||!se_bink1_frame_rate(movie)||!se_bink1_frame_rate_div(movie)){se_bink1_close(movie);return c->error=SE_TARGET;}

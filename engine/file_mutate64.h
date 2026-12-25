@@ -52,6 +52,13 @@ typedef struct{const SeFolders64*folders;const char*guest_cwd;SeFile64*handles;}
  * existing destination, although the two-name move is not atomic. Returns 0
  * moved, 1 destination existed, -1 with errno on another native failure. */
 static inline int se_rename_noreplace(int old_parent,const char*old_leaf,int new_parent,const char*new_leaf,int source_is_dir){
+#if defined(__APPLE__)
+ /* Added (iOS): no renameat2; Darwin's renameatx_np(RENAME_EXCL) is the same
+  * atomic no-replace rename, for folders too (APFS supports it). */
+ if(!renameatx_np(old_parent,old_leaf,new_parent,new_leaf,RENAME_EXCL))return 0;
+ if(errno==EEXIST)return 1;
+ if(errno!=EINVAL&&errno!=ENOTSUP)return -1; /* flag unsupported by the volume: fall through */
+#endif
 #ifdef SYS_renameat2
  if(!syscall(SYS_renameat2,old_parent,old_leaf,new_parent,new_leaf,(unsigned int)RENAME_NOREPLACE))return 0;
  if(errno==EEXIST)return 1;
@@ -70,8 +77,14 @@ static inline int se_rename_noreplace(int old_parent,const char*old_leaf,int new
 static inline int se_rename_open_below(SeFile64*s,int parent,const char*leaf){
  if(!s||!s->count)return 0;
  char link[64],directory[PATH_MAX],entry[PATH_MAX];
+#if defined(__APPLE__)
+ /* Added (iOS): no /proc/self/fd; F_GETPATH (PATH_MAX buffers) instead. */
+ (void)link;if(fcntl(parent,F_GETPATH,directory)==-1)return -1;
+ ssize_t n=(ssize_t)strlen(directory);
+#else
  if(snprintf(link,sizeof link,"/proc/self/fd/%d",parent)>=(int)sizeof link)return -1;
  ssize_t n=readlink(link,directory,sizeof(directory)-1);
+#endif
  if(n<0||n>=(ssize_t)sizeof(directory)-1)return -1;
  directory[n]=0;
  size_t used=(size_t)n;
@@ -80,8 +93,13 @@ static inline int se_rename_open_below(SeFile64*s,int parent,const char*leaf){
  if(pthread_mutex_lock(&s->gate))return -1;
  int found=0;
  for(unsigned i=0;i<s->count&&!found;++i){
+#if defined(__APPLE__)
+  if(fcntl(s->files[i].fd,F_GETPATH,entry)==-1)continue;
+  ssize_t m=(ssize_t)strlen(entry);
+#else
   if(snprintf(link,sizeof link,"/proc/self/fd/%d",s->files[i].fd)>=(int)sizeof link)continue;
   ssize_t m=readlink(link,entry,sizeof(entry)-1);
+#endif
   if(m<0||m>=(ssize_t)sizeof(entry)-1)continue;
   entry[m]=0;
   if(!strncmp(entry,directory,used)&&(entry[used]=='/'||!entry[used]))found=1; /* " (deleted)" still counts */

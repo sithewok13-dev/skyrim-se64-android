@@ -235,7 +235,18 @@ static inline void se_arena_zero64(uint8_t*data,size_t size){
  if(head>size)head=size;
  size_t middle=(size-head)/page*page;
  memset(data,0,head);
+#if defined(__APPLE__)
+ /* Added (iOS): Darwin's MADV_DONTNEED keeps the old bytes of anonymous
+  * memory (it returns 0, so the block would be handed out dirty). Map fresh
+  * zero pages over the whole-page middle instead (the arena is private
+  * anonymous read/write memory, se_owner_map64 or the managed aperture), so
+  * nothing is committed until used: jetsam counts the footprint. A failed
+  * map (xnu keeps the old mapping) falls back to the memset. */
+ if(middle){void*fresh=mmap(data+head,middle,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON|MAP_FIXED,-1,0);
+  if(fresh!=(void*)(data+head))memset(data+head,0,middle);}
+#else
  if(middle&&madvise(data+head,middle,MADV_DONTNEED))memset(data+head,0,middle);
+#endif
  memset(data+head+middle,0,size-head-middle);
 }
 static inline uint64_t se_arena_malloc64(SeCpu*c,SeCrt*crt,SeHeap*h,uint64_t request){

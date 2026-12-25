@@ -480,7 +480,13 @@ static inline int mp_locinfo_names_c64(SeCpu*c,SeMsvcp64*s,unsigned wide,unsigne
  se_store(c,obj+offset,fresh,8);return c->error?c->error:se_crt_return(c,fresh);
 }
 static inline int mp_random_device64(SeCpu*c,SeMsvcp64*s){
+#if defined(__APPLE__)
+ /* Added (iOS): getentropy is in <sys/random.h>, which the iOS SDK lacks;
+  * arc4random_buf reads the same kernel CSPRNG and cannot fail. */
+ uint32_t value=0;int rc=s->entropy?s->entropy(&value,sizeof value):(arc4random_buf(&value,sizeof value),0);
+#else
  uint32_t value=0;int rc=s->entropy?s->entropy(&value,sizeof value):getentropy(&value,sizeof value);
+#endif
  /* rand_s failure would throw out_of_range. No fabricated value or fallback
   * generator: this unbound throw remains an explicit unchanged-state stop. */
  return rc?(c->error=SE_TARGET):se_crt_return(c,value);

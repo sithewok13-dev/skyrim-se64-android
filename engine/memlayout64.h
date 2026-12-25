@@ -18,6 +18,9 @@
 #include <stdio.h>
 #include <sys/mman.h>
 #include "runtime.h"
+#if defined(__APPLE__)
+#include "ios_compat64.h" /* Added (iOS): se_compat_reserve_fixed */
+#endif
 #ifndef MAP_FIXED_NOREPLACE
 #define MAP_FIXED_NOREPLACE 0x100000
 #endif
@@ -228,6 +231,14 @@ static inline int se_memlayout_reserve64(const SeMemLayoutRange64 *layout, unsig
     for (unsigned i = 0; i < count; ++i) {
         const SeMemLayoutRange64 *r = &layout[i];
         if (!(r->flags & SE_ML_F_RESERVE)) continue;
+#if defined(__APPLE__)
+        /* Added (iOS): Darwin rejects the Linux MAP_FIXED_NOREPLACE value with EINVAL and has no
+         * /proc/self/maps, so the fallback below would map MAP_FIXED over whatever is there.
+         * Reserve without replacing (vm_allocate VM_FLAGS_FIXED); any overlap is a conflict. */
+        int rc = se_compat_reserve_fixed(r->base, r->size);
+        if (rc) { if (conflict) *conflict = r->base; errno = rc; return SE_MEMORY; }
+        void *p = (void *)(uintptr_t)r->base;
+#else
         void *p = mmap((void *)(uintptr_t)r->base, (size_t)r->size, PROT_NONE,
                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
         if (p == MAP_FAILED && errno == EINVAL) { /* pre-4.17 kernel: verify then replace */
@@ -248,6 +259,7 @@ static inline int se_memlayout_reserve64(const SeMemLayoutRange64 *layout, unsig
             p = mmap((void *)(uintptr_t)r->base, (size_t)r->size, PROT_NONE,
                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
         }
+#endif
         if (p == MAP_FAILED) { if (conflict) *conflict = r->base; return SE_MEMORY; }
         ++done;
         if (reserved) *reserved = done;

@@ -1,0 +1,190 @@
+diff --git a/src/d3d11/d3d11_device.cpp b/src/d3d11/d3d11_device.cpp
+index c436c56..82bffa1 100644
+--- a/src/d3d11/d3d11_device.cpp
++++ b/src/d3d11/d3d11_device.cpp
+@@ -23,6 +23,31 @@
+ #include "d3d11_texture.h"
+ #include "d3d11_video.h"
+ 
++#ifdef SE64_DXVK_MOLTENVK
++#include <mutex>
++#include <set>
++#include <string>
++namespace dxvk {
++  // Added (iOS, MoltenVK): Metal has no geometry stage, no transform feedback
++  // and no cull distance, and MoltenVK reports none of them. Skyrim SE draws with
++  // VS, PS and CS only, so they are taken when the device has them and otherwise
++  // left off, with one log line each, instead of refusing the whole device.
++  // Feature level 11_1 still needs logicOp and variableMultisampleRate, which
++  // MoltenVK lacks, so on iOS the device tops out at 11_0: what Skyrim SE asks
++  // for (and what the Android and rig hosts request).
++  static void se64MvkOptional(VkBool32& enabled, VkBool32 supported, const char* name) {
++    enabled = supported;
++    if (!supported) {
++      static std::mutex s_mutex;
++      static std::set<std::string> s_logged;
++      std::lock_guard<std::mutex> lock(s_mutex);
++      if (s_logged.insert(name).second)
++        Logger::warn(str::format("SE64 MoltenVK: ", name, " not supported by the device; made optional (D3D11 creation goes on without it)"));
++    }
++  }
++}
++#endif
++
+ namespace dxvk {
+   
+   constexpr uint32_t D3D11DXGIDevice::DefaultFrameLatency;
+@@ -761,6 +786,12 @@ namespace dxvk {
+           ID3D11GeometryShader**      ppGeometryShader) {
+     InitReturnPtr(ppGeometryShader);
+     D3D11CommonShader module;
++#ifdef SE64_DXVK_MOLTENVK
++    if (!m_dxvkDevice->features().core.features.geometryShader) {
++      Logger::warn("SE64 MoltenVK: CreateGeometryShader refused (the device has no geometry shaders)");
++      return E_NOTIMPL;
++    }
++#endif
+     
+     DxbcModuleInfo moduleInfo;
+     moduleInfo.options = m_dxbcOptions;
+@@ -799,6 +830,13 @@ namespace dxvk {
+     InitReturnPtr(ppGeometryShader);
+     D3D11CommonShader module;
+ 
++#ifdef SE64_DXVK_MOLTENVK
++    if (!m_dxvkDevice->features().extTransformFeedback.transformFeedback
++     || !m_dxvkDevice->features().core.features.geometryShader) {
++      Logger::warn("SE64 MoltenVK: CreateGeometryShaderWithStreamOutput refused (no transform feedback or geometry shaders)");
++      return DXGI_ERROR_INVALID_CALL;
++    }
++#endif
+     if (!m_dxvkDevice->features().extTransformFeedback.transformFeedback)
+       return DXGI_ERROR_INVALID_CALL;
+ 
+@@ -1923,6 +1961,9 @@ namespace dxvk {
+     DxvkDeviceFeatures enabled   = {};
+ 
+     enabled.core.features.geometryShader                          = VK_TRUE;
++#ifdef SE64_DXVK_MOLTENVK
++    se64MvkOptional(enabled.core.features.geometryShader, supported.core.features.geometryShader, "geometryShader");
++#endif
+     enabled.core.features.robustBufferAccess                      = VK_TRUE;
+     enabled.core.features.shaderStorageImageWriteWithoutFormat    = VK_TRUE;
+     enabled.core.features.depthBounds                             = supported.core.features.depthBounds;
+@@ -1954,6 +1995,9 @@ namespace dxvk {
+       enabled.core.features.samplerAnisotropy                     = supported.core.features.samplerAnisotropy;
+       enabled.core.features.shaderClipDistance                    = VK_TRUE;
+       enabled.core.features.shaderCullDistance                    = VK_TRUE;
++#ifdef SE64_DXVK_MOLTENVK
++      se64MvkOptional(enabled.core.features.shaderCullDistance, supported.core.features.shaderCullDistance, "shaderCullDistance");
++#endif
+       enabled.core.features.textureCompressionBC                  = VK_TRUE;
+       enabled.extDepthClipEnable.depthClipEnable                  = supported.extDepthClipEnable.depthClipEnable;
+       enabled.extHostQueryReset.hostQueryReset                    = supported.extHostQueryReset.hostQueryReset;
+@@ -1978,6 +2022,10 @@ namespace dxvk {
+       enabled.core.features.variableMultisampleRate               = supported.core.features.variableMultisampleRate;
+       enabled.extTransformFeedback.transformFeedback              = VK_TRUE;
+       enabled.extTransformFeedback.geometryStreams                = VK_TRUE;
++#ifdef SE64_DXVK_MOLTENVK
++      se64MvkOptional(enabled.extTransformFeedback.transformFeedback, supported.extTransformFeedback.transformFeedback, "transformFeedback");
++      se64MvkOptional(enabled.extTransformFeedback.geometryStreams, supported.extTransformFeedback.geometryStreams, "geometryStreams");
++#endif
+     }
+     
+     if (featureLevel >= D3D_FEATURE_LEVEL_10_1) {
+diff --git a/src/dxbc/dxbc_compiler.cpp b/src/dxbc/dxbc_compiler.cpp
+index b7d941a..74e5214 100644
+--- a/src/dxbc/dxbc_compiler.cpp
++++ b/src/dxbc/dxbc_compiler.cpp
+@@ -6755,7 +6755,16 @@ namespace dxvk {
+   
+   void DxbcCompiler::emitVsInit() {
+     m_module.enableCapability(spv::CapabilityClipDistance);
++#ifdef SE64_DXVK_MOLTENVK
++    // Added (iOS, MoltenVK): no cull distance on Metal. Declare the capability
++    // only for a vertex shader that writes SV_CullDistance, and say so.
++    if (m_analysis->clipCullOut.numCullPlanes) {
++      Logger::warn("SE64 MoltenVK: a vertex shader writes SV_CullDistance (not supported on Metal)");
++      m_module.enableCapability(spv::CapabilityCullDistance);
++    }
++#else
+     m_module.enableCapability(spv::CapabilityCullDistance);
++#endif
+     m_module.enableCapability(spv::CapabilityDrawParameters);
+     
+     // Declare the per-vertex output block. This is where
+@@ -6799,7 +6808,11 @@ namespace dxvk {
+   void DxbcCompiler::emitHsInit() {
+     m_module.enableCapability(spv::CapabilityTessellation);
+     m_module.enableCapability(spv::CapabilityClipDistance);
++#ifndef SE64_DXVK_MOLTENVK
++    // Added (iOS, MoltenVK): a hull shader never declares a cull distance
++    // here, so the capability is left off on Metal.
+     m_module.enableCapability(spv::CapabilityCullDistance);
++#endif
+     
+     m_hs.builtinInvocationId = emitNewBuiltinVariable(
+       DxbcRegisterInfo {
+@@ -6816,7 +6829,15 @@ namespace dxvk {
+   void DxbcCompiler::emitDsInit() {
+     m_module.enableCapability(spv::CapabilityTessellation);
+     m_module.enableCapability(spv::CapabilityClipDistance);
++#ifdef SE64_DXVK_MOLTENVK
++    // Added (iOS, MoltenVK): no cull distance on Metal (as in emitVsInit).
++    if (m_analysis->clipCullOut.numCullPlanes) {
++      Logger::warn("SE64 MoltenVK: a domain shader writes SV_CullDistance (not supported on Metal)");
++      m_module.enableCapability(spv::CapabilityCullDistance);
++    }
++#else
+     m_module.enableCapability(spv::CapabilityCullDistance);
++#endif
+     
+     m_ds.builtinTessLevelOuter = emitBuiltinTessLevelOuter(spv::StorageClassInput);
+     m_ds.builtinTessLevelInner = emitBuiltinTessLevelInner(spv::StorageClassInput);
+@@ -6858,7 +6879,15 @@ namespace dxvk {
+   void DxbcCompiler::emitGsInit() {
+     m_module.enableCapability(spv::CapabilityGeometry);
+     m_module.enableCapability(spv::CapabilityClipDistance);
++#ifdef SE64_DXVK_MOLTENVK
++    // Added (iOS, MoltenVK): no cull distance on Metal (as in emitVsInit).
++    if (m_analysis->clipCullOut.numCullPlanes) {
++      Logger::warn("SE64 MoltenVK: a geometry shader writes SV_CullDistance (not supported on Metal)");
++      m_module.enableCapability(spv::CapabilityCullDistance);
++    }
++#else
+     m_module.enableCapability(spv::CapabilityCullDistance);
++#endif
+ 
+     // Enable capabilities for xfb mode if necessary
+     if (m_moduleInfo.xfb != nullptr) {
+diff --git a/src/util/platform/util_env_linux.cpp b/src/util/platform/util_env_linux.cpp
+index fe05340..ce98e25 100644
+--- a/src/util/platform/util_env_linux.cpp
++++ b/src/util/platform/util_env_linux.cpp
+@@ -4,15 +4,26 @@
+ #include <filesystem>
+ #include <unistd.h>
+ #include <limits.h>
++#ifdef __APPLE__
++#include <mach-o/dyld.h>
++#endif
+ 
+ namespace dxvk::env {
+ 
+   std::string getExePath() {
+     std::array<char, PATH_MAX> exePath = {};
++#ifdef __APPLE__
++    // Added (iOS): no /proc on Darwin.
++    uint32_t size = uint32_t(exePath.size());
++    if (_NSGetExecutablePath(exePath.data(), &size) != 0)
++      return std::string();
++    return std::string(exePath.data());
++#else
+ 
+     size_t count = readlink("/proc/self/exe", exePath.data(), exePath.size());
+ 
+     return std::string(exePath.begin(), exePath.begin() + count);
++#endif
+   }
+   
+   

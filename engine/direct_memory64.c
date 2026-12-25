@@ -16,7 +16,13 @@
 #endif
 /* Reject mixed builds too: an uninstrumented provider linked into an ASan
  * process must not reserve shadow memory. Never opt out of ASan interception. */
+#if defined(__APPLE__)
+/* Added (iOS): ld64 refuses a weak reference that no linked image defines, so
+ * the ASan runtime is looked up at run time instead. */
+#include <dlfcn.h>
+#else
 extern void __asan_init(void) __attribute__((weak));
+#endif
 /* 4 KiB is a declared profile. A 16 KiB host cannot independently protect a
  * 4 KiB guest page, so reject it before any mapping instead of rounding. */
 static int span(uint64_t base,uint64_t size){
@@ -27,7 +33,11 @@ int se_direct_map64(SeDirectMapping64*out,uint64_t base,uint64_t size,int p){
 #ifdef SE_DIRECT_ASAN64
     (void)out;(void)base;(void)size;(void)p;errno=ENOTSUP;return SE_TARGET;
 #else
+#if defined(__APPLE__)
+    if(dlsym(RTLD_DEFAULT,"__asan_init")){errno=ENOTSUP;return SE_TARGET;}
+#else
     if(__asan_init){errno=ENOTSUP;return SE_TARGET;}
+#endif
     if(!out||out->data||!span(base,size)||!prot(p)){errno=EINVAL;return SE_TARGET;}
     void*q=mmap((void*)(uintptr_t)base,(size_t)size,p,MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE|MAP_FIXED_NOREPLACE,-1,0);
     if(q==MAP_FAILED)return SE_TARGET;

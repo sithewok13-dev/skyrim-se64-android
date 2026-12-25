@@ -2,6 +2,26 @@
  * This does not touch guest state or the instruction/dispatch fast path. */
 #ifndef SE_TLS_DLOPEN64_H
 #define SE_TLS_DLOPEN64_H
+#if defined(__APPLE__)
+/* Added (iOS): the body objects are Mach-O images there (no ELF, no <elf.h>).
+ * Mach-O thread-locals are always reached through TLV descriptors (no static
+ * TLS block that a late dlopen could overflow), so the check only has to
+ * accept a well-formed 64-bit arm64 dylib/bundle and refuse anything else. */
+#include <mach-o/loader.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+static inline int se_tls_dlopen_safe64(int fd){
+ struct stat st;if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_size<=0||(uintmax_t)st.st_size>SIZE_MAX)return -1;
+ struct mach_header_64 h;size_t n=(size_t)st.st_size;
+ if(n<sizeof h||pread(fd,&h,sizeof h,0)!=(ssize_t)sizeof h)return -1;
+ if(h.magic!=MH_MAGIC_64||h.cputype!=CPU_TYPE_ARM64||(h.filetype!=MH_DYLIB&&h.filetype!=MH_BUNDLE))return -1;
+ if(!h.ncmds||h.sizeofcmds>n-sizeof h)return -1;
+ return 0;
+}
+#else
 #include <elf.h>
 #include <stdint.h>
 #include <string.h>
@@ -35,4 +55,5 @@ static inline int se_tls_dlopen_safe64(int fd){
  size_t n=(size_t)st.st_size;void *p=mmap(NULL,n,PROT_READ,MAP_PRIVATE,fd,0);if(p==MAP_FAILED)return -1;
  int rc=se_tls_elf_safe64(p,n);munmap(p,n);return rc;
 }
+#endif /* __APPLE__ */
 #endif

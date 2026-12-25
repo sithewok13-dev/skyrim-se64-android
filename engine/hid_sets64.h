@@ -23,6 +23,12 @@ static inline int se_hid_directory_count64(const char*path,int*error){
 }
 static inline int se_hid_native_inventory64(void*raw){
  SeHidNativeSnapshot64*p=raw;if(!p||!p->raw_path||!p->bus_path)return -1;
+#if defined(__APPLE__)
+ /* Added (iOS): no sysfs at all (opendir fails with ENOENT, which would stop
+  * the import). An iOS app reaches no raw HID device, as the unprivileged
+  * Android app below: the documented empty set. Controllers come via SDL. */
+ p->raw_count=p->bus_count=0;p->native_errno=0;return 0;
+#endif
  p->raw_count=p->bus_count=-1;p->native_errno=0;
  p->raw_count=se_hid_directory_count64(p->raw_path,&p->native_errno);
  p->bus_count=se_hid_directory_count64(p->bus_path,&p->native_errno);
