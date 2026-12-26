@@ -676,12 +676,18 @@ void SkyrimTouch_Tick(SkyrimTouch *t, double now, float gyro_yaw, float gyro_pit
             f->next_repeat = now + ST_REPEAT_NEXT;
         }
     }
-    /* SAVE / LOAD taps' d-pad steps (and A), in order. */
-    while (t->step_n > 0 && now >= t->step_at[0]) {
+    /* SAVE / LOAD taps' d-pad steps (and A), in order: one a tick, and the
+     * rest kept at least ST_STEP_NEXT behind it, so a late tick never merges
+     * two steps into one press (or presses A with the d-pad still down). */
+    if (t->step_n > 0 && now >= t->step_at[0]) {
         pulse(t, t->step_bits[0], t->step_bits[0] == ST_PAD_A ? ST_MIN_PRESS : ST_DPAD_PULSE);
         memmove(t->step_at, t->step_at + 1, sizeof t->step_at[0] * (size_t)(t->step_n - 1));
         memmove(t->step_bits, t->step_bits + 1, sizeof t->step_bits[0] * (size_t)(t->step_n - 1));
         t->step_n--;
+        if (t->step_n > 0 && t->step_at[0] < now + ST_STEP_NEXT) {
+            double late = now + ST_STEP_NEXT - t->step_at[0];
+            for (int i = 0; i < t->step_n; ++i) t->step_at[i] += late;
+        }
     }
     /* Keys let go. */
     for (int i = 0; i < 3; ++i)

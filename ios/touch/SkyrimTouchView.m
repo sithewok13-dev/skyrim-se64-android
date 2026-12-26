@@ -307,8 +307,12 @@ static int16_t axis(float v)
      * the driver's DirectInput keyboard reads, as the game's text boxes do. */
     if (g_touch.keyboard_toggle) {
         g_touch.keyboard_toggle = 0;
-        if (SDL_IsTextInputActive()) SDL_StopTextInput(); else SDL_StartTextInput();
-        fprintf(stderr, "ios_touch keyboard %s\n", SDL_IsTextInputActive() ? "on" : "off");
+        /* By whether the keyboard is up, not SDL_IsTextInputActive(): SDL's
+         * video start-up turns text input on (without the keyboard), so that
+         * would read "on" at first and the first tap would only turn it off. */
+        int up = g_window && SDL_IsScreenKeyboardShown(g_window);
+        if (up) SDL_StopTextInput(); else SDL_StartTextInput();
+        fprintf(stderr, "ios_touch keyboard %s\n", up ? "off" : "asked for");
     }
     int kb = g_window && SDL_IsScreenKeyboardShown(g_window);
     if (kb != g_touch.keyboard_shown) { g_touch.keyboard_shown = kb; g_touch.dirty++; }

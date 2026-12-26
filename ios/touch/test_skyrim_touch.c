@@ -164,6 +164,19 @@ int main(void)
         }
         CHECK(downs == 2 && as == 1, "LOAD tap, open on: two DDOWN then A (downs %d, A %d)", downs, as);
     }
+    drain_keys();
+    /* A late tick (2 s stall) never merges the steps or presses A with DDOWN down. */
+    tapb(10, ST_LOAD); now += 2.0; SkyrimTouch_Tick(&T, now, 0, 0);
+    {
+        int downs = 0, was_d = 0, as = 0, was_a = 0, both = 0;
+        for (int i = 0; i < 180; ++i) {
+            int on = !!(pad()->buttons & ST_PAD_DDOWN); downs += on && !was_d; was_d = on;
+            int a = !!(pad()->buttons & ST_PAD_A); as += a && !was_a; was_a = a;
+            both += a && on;
+            tick(1.0 / 60);
+        }
+        CHECK(downs == 2 && as == 1 && !both, "LOAD tap after a stall: two DDOWN then A apart (downs %d, A %d, both %d)", downs, as, both);
+    }
     drain_keys(); T.save_open = 0;
     tapb(10, ST_MODE); tick(0.2);
     /* LOAD's tap does nothing while SAVE is held. */
