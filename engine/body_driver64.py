@@ -139,9 +139,12 @@ body_done:
   * unless libse64jit.so is active (Lazy APK). */
  bundle_enabled=1;
 #else
- const char*strict_bundle=getenv("SE64_BODY_BUNDLE_STRICT");
- int bundle_strict=strict_bundle&&!strcmp(strict_bundle,"1");
-bundle_enabled=getenv("SE64_BODY_BUNDLE")!=NULL||bundle_strict;
+ /* Startup profile, resolved once: two getenv() per body dispatch were ~20% of guest-held CPU on the HOST rig. */
+ static int bundle_env_state=-1;int bundle_state=__atomic_load_n(&bundle_env_state,__ATOMIC_ACQUIRE);
+ if(bundle_state<0){const char*strict_bundle=getenv("SE64_BODY_BUNDLE_STRICT");int strict_env=strict_bundle&&!strcmp(strict_bundle,"1");
+  bundle_state=strict_env|((getenv("SE64_BODY_BUNDLE")!=NULL||strict_env)<<1);__atomic_store_n(&bundle_env_state,bundle_state,__ATOMIC_RELEASE);}
+ int bundle_strict=bundle_state&1;
+bundle_enabled=(bundle_state>>1)&1;
 #endif
  if(bundle_enabled){static SeBodyBundleHandle64 bundle;int body_status=0;int found=se_body_bundle_call64(&bundle,c,target,"RUNTIME",&body_status);se64_perf_body64(found);if(found==1)return body_status;if(found<=0){
   int jit_rc=0;if(child_try_jit64(c,target,&jit_rc))return jit_rc;
