@@ -344,6 +344,11 @@ static UIColor *gold(CGFloat a) { return [UIColor colorWithRed:1 green:0.75 blue
     for (NSString *l in lines) longest = MAX(longest, l.length);
     CGFloat size = MIN(r * 0.55, (r * 1.7) / (0.62 * longest));
     if (lines.count > 1) size = MIN(size, r * 0.42);
+    /* Wide letters (W, M) beat the estimate: measure, and shrink so no word wraps. */
+    CGFloat widest = 0;
+    for (NSString *l in lines)
+        widest = MAX(widest, [l sizeWithAttributes:@{ NSFontAttributeName: [UIFont systemFontOfSize:size weight:UIFontWeightBold] }].width);
+    if (widest > r * 1.7) size *= r * 1.7 / widest;
     NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
     ps.alignment = NSTextAlignmentCenter;
     NSDictionary *at = @{ NSFontAttributeName: [UIFont systemFontOfSize:size weight:UIFontWeightBold],
