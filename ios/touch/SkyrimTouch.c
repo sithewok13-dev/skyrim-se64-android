@@ -183,7 +183,7 @@ void SkyrimTouch_Layout(SkyrimTouch *t)
         place(b, R - rr - i * tp, ty, rr); b->shown = t->tray_open;
     }
     t->slider_w = 240 * s;
-    t->slider_x = R - t->slider_w;
+    t->slider_x = R - 14 - t->slider_w;   /* its panel (14 pt round the track) ends under MENU */
     t->slider_y = ty + rr + 26 * s;
 
     /* The right-hand cluster: ATTACK in the corner (clear of it), two arcs. */
